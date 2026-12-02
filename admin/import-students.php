@@ -7,6 +7,12 @@ $result = $_SESSION["student-import-result"] ?? null;
 unset($_SESSION["student-import-result"]);
 $importComplete = is_array($result) && empty($result['error']);
 $importedCount = (int) ($result['inserted'] ?? 0);
+$alreadyRegisteredCount = (int) ($result['already_registered'] ?? 0);
+$adviserNotice = trim((string) ($result['adviser_notice'] ?? ''));
+$importCompleteMessage = $importedCount . ' student' . ($importedCount === 1 ? '' : 's') . ' imported successfully.';
+if ($alreadyRegisteredCount > 0) {
+    $importCompleteMessage .= ' ' . $alreadyRegisteredCount . ' student' . ($alreadyRegisteredCount === 1 ? ' is' : 's are') . ' already registered.';
+}
 adminHead("Import students");
 adminSidebar(
     "students",
@@ -39,6 +45,9 @@ adminSidebar(
     ] ?? 0) ?> student<?= (int) ($result["inserted"] ?? 0) === 1
      ? ""
      : "s" ?> imported.</p>
+        <?php if ($alreadyRegisteredCount > 0): ?>
+        <p class="mt-1 text-sm font-semibold"><?= $alreadyRegisteredCount ?> student<?= $alreadyRegisteredCount === 1 ? ' is' : 's are' ?> already registered in the system.</p>
+        <?php endif; ?>
         <p class="mt-1 text-sm">Each imported student uses the placeholder photo until an administrator adds their
             biometric face image.</p><?php if (
      !empty($result["skipped"])
@@ -58,6 +67,9 @@ adminSidebar(
  ): ?><li>Only the first 50 skipped rows are shown.</li><?php endif;
  ?></ul>
         </details><?php endif; ?>
+        <?php if ($adviserNotice !== ''): ?>
+        <p class="mt-3 text-sm text-slate-600"><?= htmlspecialchars($adviserNotice) ?></p>
+        <?php endif; ?>
     </div>
     <?php endif; ?>
 
@@ -171,7 +183,7 @@ adminSidebar(
         <div data-import-spinner class="import-spinner<?= $importComplete ? ' is-hidden' : '' ?>"></div>
         <div data-import-check class="import-check<?= $importComplete ? '' : ' is-hidden' ?>">✓</div>
         <h3 data-import-title class="import-title"><?= $importComplete ? 'Import complete' : 'Importing students…' ?></h3>
-        <p data-import-message class="import-copy"><?= $importComplete ? $importedCount . ' student' . ($importedCount === 1 ? '' : 's') . ' imported successfully.' : 'Uploading the spreadsheet and validating student records. Please keep this page open.' ?></p>
+        <p data-import-message class="import-copy"><?= $importComplete ? htmlspecialchars($importCompleteMessage) : 'Uploading the spreadsheet and validating student records. Please keep this page open.' ?></p>
     </div>
 </div>
 <script>

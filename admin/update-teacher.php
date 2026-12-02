@@ -59,10 +59,6 @@ if ($passwordOnly) {
 $firstName = trim($_POST["first_name"] ?? "");
 $lastName = trim($_POST["last_name"] ?? "");
 $name = trim($firstName . " " . $lastName);
-$assignments = postedTeacherAssignments($conn);
-if (isset($_POST['assignment_grade']) && !$assignments) {
-    http_response_code(400); exit('Choose valid subject teaching assignments or remove the empty assignment rows.');
-}
 if ($firstName === "" || $lastName === "") {
     exit("Provide a valid teacher name.");
 }
@@ -79,7 +75,6 @@ try {
         $id,
     );
     $stmt->execute();
-    replaceTeacherAssignments($conn, $id, $assignments);
     if ($existing['TEACHER_STATUS']==='Active') {
         $advisory = teacherAdvisoryAssignments($conn,$id)[0] ?? null;
         $sectionId = isset($_POST['advisory_section_id']) ? (int)$_POST['advisory_section_id'] : (int)($advisory['SECTION_ID'] ?? 0);

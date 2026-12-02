@@ -2,6 +2,7 @@
 require "page-guard.php";
 require "../config/db_conn.php";
 require "../includes/attendance-schema.php";
+require "../includes/automatic-absence.php";
 ensureAttendanceTimeOutColumn($conn);
 header('Content-Type: application/json; charset=utf-8');
 
@@ -16,6 +17,7 @@ if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $filterDate)) {
     http_response_code(400);
     exit("Invalid date.");
 }
+if ($filterDate === date('Y-m-d')) finalizeAutomaticAbsences($conn);
 if (in_array((string) $grade, ["7", "8", "9", "10", "11", "12"], true)) {
     $where[] = "s.GRADE=" . (int) $grade;
 }

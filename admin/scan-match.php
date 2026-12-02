@@ -6,12 +6,14 @@ require_once __DIR__ . "/../config/db_conn.php";
 require_once __DIR__ . "/../includes/student-profile-schema.php";
 require_once __DIR__ . "/../includes/attendance-schema.php";
 require_once __DIR__ . "/../includes/school-calendar-schema.php";
+require_once __DIR__ . "/../includes/automatic-absence.php";
 ensureStudentProfileColumns($conn);
 require_once __DIR__ . '/../includes/student-face-references.php';
 $studentFaceReferences = recognitionStudentReferences($conn);
 ensureAttendanceTimeOutColumn($conn);
 ensureAttendanceSnapshotColumns($conn);
 ensureSchoolCalendarSchema($conn);
+finalizeAutomaticAbsences($conn);
 require_once __DIR__ . '/../includes/attendance-scan-events-schema.php';
 ensureAttendanceScanEventsSchema($conn);
 // Opportunistic, bounded retention for unsuccessful attempts only.
@@ -236,22 +238,6 @@ $recognized = $activeRecognized;
 // but are not sent to the visible corner overlay until identity is confirmed.
 if (!$recognized) {
     unset($_SESSION["face_match_confirmations"]);
-    // Log at most one unidentified-face attempt per scanner every 10 seconds so
-    // a continuous stream of failed frames cannot flood the event table. The
-    // row intentionally carries NO student id (identity was never established).
-    $lastUnrecognized = (float) ($_SESSION["scan_unrecognized_logged_at"] ?? 0);
-    if (!empty($strictUnknownFaces) && microtime(true) - $lastUnrecognized > 10) {
-        $_SESSION["scan_unrecognized_logged_at"] = microtime(true);
-        logAttendanceScanEvent($conn, [
-            "student_id" => null,
-            "event_type" => "unrecognized",
-            "result" => "unrecognized",
-            "scanner_source" => $scanSource,
-            "scanner_id" => $scannerId,
-            "scanner_name" => $scannerName,
-            "detail" => "Face not recognized.",
-        ]);
-    }
     echo json_encode([
         "match" => false,
         "faces" => [],
@@ -269,10 +255,10 @@ if (!in_array($scanType, ["auto", "time_in", "time_out"], true)) {
     $scanType = "auto";
 }
 $studentQuery = $conn->prepare(
-    "SELECT STUDENT_ID, STUDENT_NAME, IMAGE_PATH, ENROLLMENT_STATUS, GRADE, STRAND, SECTION FROM students WHERE STUDENT_ID = ? LIMIT 1",
+    "SELECT STUDENT_ID, STUDENT_NAME, IMAGE_PATH, ENROLLMENT_STATUS, STUDENT_STATUS, GRADE, STRAND, SECTION FROM students WHERE STUDENT_ID = ? LIMIT 1",
 );
 $check = $conn->prepare(
-    "SELECT ID, TIME_IN, LUNCH_OUT, AFTERNOON_TIME_IN, TIME_OUT, ATTENDANCE_REMARK FROM attendance WHERE STUDENT_ID = ? AND DATE(TIME_IN) = ? ORDER BY TIME_IN DESC LIMIT 1",
+    "SELECT ID, TIME_IN, LUNCH_OUT, AFTERNOON_TIME_IN, TIME_OUT, ATTENDANCE_REMARK, IS_AUTO_ABSENT FROM attendance WHERE STUDENT_ID = ? AND DATE(TIME_IN) = ? ORDER BY TIME_IN DESC LIMIT 1",
 );
 $log = $conn->prepare(
     "INSERT INTO attendance (STUDENT_ID, STUDENT_NAME, TIME_IN, GRADE_SNAPSHOT, STRAND_SNAPSHOT, SECTION_SNAPSHOT) VALUES (?, ?, NOW(), ?, ?, ?)",
@@ -290,6 +276,10 @@ $clearManualAbsent = $conn->prepare(
     "DELETE FROM attendance WHERE ID=? AND ATTENDANCE_REMARK='Absent' AND IS_AUTO_ABSENT=0",
 );
 $today = date("Y-m-d");
+$scheduledGrades = schoolCalendarScheduledGrades($conn, $today);
+$scheduledGradeLabel = $scheduledGrades === null
+    ? ''
+    : schoolCalendarGradeScopeLabel(['GRADE_SCOPE' => implode(',', $scheduledGrades)]);
 $wholeDayAttendance = attendanceUsesWholeDay($conn);
 $seen = [];
 $found = [];
@@ -362,6 +352,36 @@ foreach ($recognized as $recognizedFace) {
             "section" => $student["SECTION"],
             "dedupe_seconds" => 30,
         ]);
+    } elseif ($scheduledGrades !== null && !in_array((int) $student['GRADE'], $scheduledGrades, true)) {
+        $message = 'Attendance is scheduled today only for ' . $scheduledGradeLabel . '.';
+        logAttendanceScanEvent($conn, [
+            "student_id" => $student["STUDENT_ID"],
+            "event_type" => "ignored",
+            "result" => "rejected",
+            "scanner_source" => $scanSource,
+            "scanner_id" => $scannerId,
+            "scanner_name" => $scannerName,
+            "detail" => $message,
+            "grade" => $student["GRADE"],
+            "strand" => $student["STRAND"],
+            "section" => $student["SECTION"],
+            "dedupe_seconds" => 30,
+        ]);
+    } elseif (($student['STUDENT_STATUS'] ?? 'Active') === 'Pending') {
+        $message = 'Grade 11 strand and section placement is still pending; attendance cannot be recorded yet.';
+        logAttendanceScanEvent($conn, [
+            "student_id" => $student["STUDENT_ID"],
+            "event_type" => "ignored",
+            "result" => "rejected",
+            "scanner_source" => $scanSource,
+            "scanner_id" => $scannerId,
+            "scanner_name" => $scannerName,
+            "detail" => $message,
+            "grade" => $student["GRADE"],
+            "strand" => $student["STRAND"],
+            "section" => $student["SECTION"],
+            "dedupe_seconds" => 30,
+        ]);
     } else {
         // The attendance write and its success event are committed together so
         // the log can never claim a scan that was not recorded (and a recorded
@@ -371,7 +391,10 @@ foreach ($recognized as $recognizedFace) {
             $check->bind_param("ss", $student["STUDENT_ID"], $today);
             $check->execute();
             $record = $check->get_result()->fetch_assoc();
-            if ($record && ($record["ATTENDANCE_REMARK"] ?? "") === "Absent") {
+            if ($record && (int) ($record['IS_AUTO_ABSENT'] ?? 0) === 1) {
+                $action = 'automatic_absence';
+                $message = 'Attendance was automatically finalized as absent after the ' . attendanceAbsenceCutoffForGrade((int) $student['GRADE']) . ' cutoff.';
+            } elseif ($record && ($record["ATTENDANCE_REMARK"] ?? "") === "Absent") {
                 $clearManualAbsent->bind_param("i", $record["ID"]);
                 $clearManualAbsent->execute();
                 $record = null;
@@ -383,7 +406,10 @@ foreach ($recognized as $recognizedFace) {
                     )
                     : 0;
 
-            if ($scanType === "auto") {
+            if ($action === 'automatic_absence') {
+                // The cutoff makes absence final; attendance staff can still
+                // correct the record from the manual attendance controls.
+            } elseif ($scanType === "auto") {
                 $next = attendanceNextAutomaticAction(
                     $record,
                     null,
@@ -468,7 +494,7 @@ foreach ($recognized as $recognizedFace) {
                     ? "cooldown"
                     : (in_array(
                         $action,
-                        ["morning_protected", "waiting_afternoon", "complete"],
+                        ["morning_protected", "waiting_afternoon", "complete", "automatic_absence"],
                         true,
                     )
                         ? "ignored"

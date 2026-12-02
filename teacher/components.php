@@ -29,11 +29,14 @@ function teacherHead(string $title): void { ?>
         [data-teacher-nav] a.bg-blue-600 { background: linear-gradient(100deg, #2d6fbd, var(--maruhat-green)) !important; box-shadow: inset 4px 0 var(--maruhat-gold), 0 10px 20px rgb(7 28 63 / .3) !important; }
         [data-teacher-nav] a:not(.bg-blue-600):hover { background: rgb(255 255 255 / .11) !important; }
         [data-teacher-nav] img { box-shadow: 0 0 0 2px rgb(216 165 45 / .72), 0 8px 18px rgb(0 0 0 / .25); }
+        [data-teacher-overlay] { opacity: 0; pointer-events: none; transition: opacity .3s cubic-bezier(.22, 1, .36, 1); }
+        @media (prefers-reduced-motion: reduce) { [data-teacher-nav], [data-teacher-nav] > *, [data-teacher-overlay] { transition: none !important; } }
         main { min-height: 100vh; background: radial-gradient(circle at 100% 14%, rgb(216 165 45 / .22), transparent 22rem), radial-gradient(circle at 8% 88%, rgb(39 121 74 / .18), transparent 28rem), linear-gradient(135deg, #e8f1fd 0%, #eef8f0 50%, #fff8e7 100%); }
         main > header { position: relative; border-bottom-color: #c8dceb !important; box-shadow: 0 3px 14px rgb(31 79 145 / .06); }
         main > header::after { position: absolute; right: 0; bottom: -2px; left: 0; height: 2px; content: ''; background: linear-gradient(90deg, var(--maruhat-blue), var(--maruhat-green), var(--maruhat-gold)); }
         @media (min-width: 1024px) {
-            [data-teacher-nav] { flex: 0 0 16rem; min-width: 16rem; transition: transform .2s ease, opacity .15s ease; }
+            [data-teacher-nav] { flex: 0 0 16rem; min-width: 16rem; transition: flex-basis .32s cubic-bezier(.22, 1, .36, 1), width .32s cubic-bezier(.22, 1, .36, 1), min-width .32s cubic-bezier(.22, 1, .36, 1), padding .32s cubic-bezier(.22, 1, .36, 1), transform .32s cubic-bezier(.22, 1, .36, 1); will-change: transform, flex-basis; }
+            [data-teacher-nav] > * { opacity: 1; transition: opacity .18s ease; }
             [data-teacher-nav].desktop-collapsed { width: 0 !important; min-width: 0; flex-basis: 0; padding-left: 0 !important; padding-right: 0 !important; overflow: hidden !important; }
             [data-teacher-nav].desktop-collapsed > * { opacity: 0; pointer-events: none; }
         }
@@ -64,18 +67,16 @@ function teacherShell(string $title, string $actions = ''): void {
         }
     }
 
-    $pageDescription = $page === 'grading.php' ? 'Encode quarterly grades for your assigned subjects.' : ($page === 'home.php'
+    $pageDescription = $page === 'home.php'
         ? 'Review recorded attendance and approved attendance exceptions.'
         : ($page === 'students.php'
             ? 'View students in your advisory section.'
             : ($page === 'settings.php'
                 ? 'Manage your password and biometric sign-in.'
-                : 'Review the selected student profile and attendance history.')));
+                : 'Review the selected student profile and attendance history.'));
 
     if ($page === 'home.php') {
         $crumbs = [['label' => 'Students', 'href' => 'students.php'], ['label' => 'Attendance logs']];
-    } elseif ($page === 'grading.php') {
-        $crumbs = [['label' => 'Students', 'href' => 'students.php'], ['label' => 'Grading']];
     } elseif ($page === 'settings.php') {
         $crumbs = [['label' => 'Students', 'href' => 'students.php'], ['label' => 'Settings']];
     } elseif ($page === 'student-profile.php') {
@@ -85,14 +86,14 @@ function teacherShell(string $title, string $actions = ''): void {
     }
 ?>
 <div class="min-w-0 lg:flex">
-    <aside data-teacher-nav class="fixed inset-y-0 left-0 z-40 flex w-64 -translate-x-full flex-col overflow-y-auto bg-slate-950 px-0 py-4 text-slate-200 transition-transform duration-200 lg:sticky lg:top-0 lg:h-screen lg:translate-x-0">
+    <aside data-teacher-nav class="fixed inset-y-0 left-0 z-40 flex w-64 -translate-x-full flex-col overflow-y-auto bg-slate-950 px-0 py-4 text-slate-200 transition-transform duration-300 ease-in-out will-change-transform motion-reduce:transition-none lg:sticky lg:top-0 lg:h-screen lg:translate-x-0">
         <a href="students.php" class="mb-6 flex items-center gap-3 px-6 text-base font-bold text-white">
             <img src="../image/logo.png" alt="Maruhat National High School logo" class="h-9 w-9 rounded-lg bg-white object-contain p-0.5 shadow-sm">
             <span>Biometric<span class="text-blue-400">.</span><span class="block text-[11px] font-normal leading-tight text-slate-400">Teacher portal</span></span>
         </a>
 
         <nav class="flex w-full flex-col gap-1" aria-label="Teacher navigation">
-            <a href="students.php" <?= in_array($page, ['students.php', 'student-profile.php', 'grading.php'], true) ? 'aria-current="page"' : '' ?> class="flex w-full items-center gap-4 rounded-lg px-6 py-4 text-base transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 <?= in_array($page, ['students.php', 'student-profile.php', 'grading.php'], true) ? 'bg-blue-600 font-black text-white shadow-md' : 'font-bold text-slate-300 hover:bg-slate-800 hover:text-white' ?>">
+            <a href="students.php" <?= in_array($page, ['students.php', 'student-profile.php'], true) ? 'aria-current="page"' : '' ?> class="flex w-full items-center gap-4 rounded-lg px-6 py-4 text-base transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 <?= in_array($page, ['students.php', 'student-profile.php'], true) ? 'bg-blue-600 font-black text-white shadow-md' : 'font-bold text-slate-300 hover:bg-slate-800 hover:text-white' ?>">
                 <span class="grid h-6 w-6 shrink-0 place-items-center"><?= icon('users', 'w-6 h-6 shrink-0') ?></span>
                 <span class="min-w-0 truncate">Students</span>
             </a>
@@ -147,6 +148,27 @@ const teacherOverlay = document.querySelector('[data-teacher-overlay]');
 const teacherMenu = document.querySelector('[data-teacher-menu]');
 const teacherDesktop = window.matchMedia('(min-width: 1024px)');
 const teacherMenuStorageKey = 'biometric-teacher-navigation-collapsed';
+let teacherOverlayTimer = null;
+
+function setTeacherOverlay(open) {
+    if (!teacherOverlay) return;
+    window.clearTimeout(teacherOverlayTimer);
+    if (open && !teacherDesktop.matches) {
+        teacherOverlay.classList.remove('hidden');
+        requestAnimationFrame(() => {
+            teacherOverlay.style.opacity = '1';
+            teacherOverlay.style.pointerEvents = 'auto';
+        });
+        return;
+    }
+    teacherOverlay.style.opacity = '0';
+    teacherOverlay.style.pointerEvents = 'none';
+    if (teacherDesktop.matches) {
+        teacherOverlay.classList.add('hidden');
+        return;
+    }
+    teacherOverlayTimer = window.setTimeout(() => teacherOverlay.classList.add('hidden'), 320);
+}
 
 function setTeacherMenuButtonState(open) {
     teacherMenu?.setAttribute('aria-expanded', String(open));
@@ -165,14 +187,14 @@ function saveTeacherNavigation(collapsed) {
 function setTeacherMenu(open) {
     if (teacherDesktop.matches) {
         teacherNav?.classList.toggle('desktop-collapsed', !open);
-        teacherOverlay?.classList.add('hidden');
+        setTeacherOverlay(false);
         saveTeacherNavigation(!open);
         setTeacherMenuButtonState(open);
         return;
     }
     teacherNav?.classList.remove('desktop-collapsed');
     teacherNav?.classList.toggle('-translate-x-full', !open);
-    teacherOverlay?.classList.toggle('hidden', !open);
+    setTeacherOverlay(open);
     setTeacherMenuButtonState(open);
 }
 
@@ -180,13 +202,13 @@ function syncTeacherNavigationForViewport() {
     if (teacherDesktop.matches) {
         const open = !savedTeacherNavigationIsCollapsed();
         teacherNav?.classList.toggle('desktop-collapsed', !open);
-        teacherOverlay?.classList.add('hidden');
+        setTeacherOverlay(false);
         setTeacherMenuButtonState(open);
         return;
     }
     teacherNav?.classList.remove('desktop-collapsed');
     teacherNav?.classList.add('-translate-x-full');
-    teacherOverlay?.classList.add('hidden');
+    setTeacherOverlay(false);
     setTeacherMenuButtonState(false);
 }
 

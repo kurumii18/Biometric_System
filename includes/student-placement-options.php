@@ -21,6 +21,15 @@ function studentSectionsForGrade(int $grade, string $strand = ''): array
     return $seniorHigh[$grade][$strand] ?? [];
 }
 
+/**
+ * Accept the current 12-digit LRN format and a future 13-digit format.
+ * Keep the value numeric-only so identifiers remain searchable and stable.
+ */
+function isValidStudentLrn(string $lrn): bool
+{
+    return preg_match('/^\d{12,13}$/', $lrn) === 1;
+}
+
 function isValidStudentPlacement(int $grade, string $strand, string $section): bool
 {
     $strands = studentStrandsForGrade($grade);

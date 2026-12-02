@@ -109,6 +109,16 @@ function adminHead(string $title): void { ?>
             box-shadow: 0 0 0 2px rgb(216 165 45 / .72), 0 8px 18px rgb(0 0 0 / .25);
         }
 
+        [data-admin-overlay] {
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity .3s cubic-bezier(.22, 1, .36, 1);
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            [data-admin-nav], [data-admin-nav] > *, [data-admin-overlay] { transition: none !important; }
+        }
+
         main {
             min-height: 100vh;
             background: radial-gradient(circle at 100% 14%, rgb(216 165 45 / .22), transparent 22rem), radial-gradient(circle at 8% 88%, rgb(39 121 74 / .18), transparent 28rem), linear-gradient(135deg, #e8f1fd 0%, #eef8f0 50%, #fff8e7 100%);
@@ -184,8 +194,11 @@ function adminHead(string $title): void { ?>
             [data-admin-nav] {
                 flex: 0 0 16rem;
                 min-width: 16rem;
-                transition: transform .2s ease, opacity .15s ease;
+                transition: flex-basis .32s cubic-bezier(.22, 1, .36, 1), width .32s cubic-bezier(.22, 1, .36, 1), min-width .32s cubic-bezier(.22, 1, .36, 1), padding .32s cubic-bezier(.22, 1, .36, 1), transform .32s cubic-bezier(.22, 1, .36, 1);
+                will-change: transform, flex-basis;
             }
+
+            [data-admin-nav] > * { opacity: 1; transition: opacity .18s ease; }
 
             [data-admin-nav].desktop-collapsed {
                 width: 0 !important;
@@ -265,7 +278,7 @@ function adminSidebar(string $active, string $title, string $subtitle = '', stri
 ?>
     <div class="min-w-0 lg:flex">
         <aside data-admin-nav
-            class="fixed inset-y-0 left-0 z-40 flex w-64 -translate-x-full flex-col overflow-y-auto bg-slate-950 px-0 py-4 text-slate-200 transition-transform lg:sticky lg:top-0 lg:h-screen lg:translate-x-0">
+            class="fixed inset-y-0 left-0 z-40 flex w-64 -translate-x-full flex-col overflow-y-auto bg-slate-950 px-0 py-4 text-slate-200 transition-transform duration-300 ease-in-out will-change-transform motion-reduce:transition-none lg:sticky lg:top-0 lg:h-screen lg:translate-x-0">
             <a href="home.php" class="mb-6 flex items-center gap-3 px-6 text-base font-bold text-white">
                 <img src="../image/logo.png" alt="Maruhat National High School logo"
                     class="h-9 w-9 rounded-lg bg-white object-contain p-0.5 shadow-sm">
@@ -310,6 +323,27 @@ function adminFoot(): void { ?>
         const menuButton = document.querySelector('[data-admin-menu]');
         const adminDesktop = window.matchMedia('(min-width: 1024px)');
         const adminMenuStorageKey = 'biometric-admin-navigation-collapsed';
+        let adminOverlayTimer = null;
+
+        function setAdminOverlay(open) {
+            if (!overlay) return;
+            window.clearTimeout(adminOverlayTimer);
+            if (open && !adminDesktop.matches) {
+                overlay.classList.remove('hidden');
+                requestAnimationFrame(() => {
+                    overlay.style.opacity = '1';
+                    overlay.style.pointerEvents = 'auto';
+                });
+                return;
+            }
+            overlay.style.opacity = '0';
+            overlay.style.pointerEvents = 'none';
+            if (adminDesktop.matches) {
+                overlay.classList.add('hidden');
+                return;
+            }
+            adminOverlayTimer = window.setTimeout(() => overlay.classList.add('hidden'), 320);
+        }
 
         function setMenuButtonState(open) {
             menuButton?.setAttribute('aria-expanded', String(open));
@@ -335,14 +369,14 @@ function adminFoot(): void { ?>
         function toggleNavigation(open) {
             if (adminDesktop.matches) {
                 nav?.classList.toggle('desktop-collapsed', !open);
-                overlay?.classList.add('hidden');
+                setAdminOverlay(false);
                 saveAdminNavigation(!open);
                 setMenuButtonState(open);
                 return;
             }
             nav?.classList.remove('desktop-collapsed');
             nav?.classList.toggle('-translate-x-full', !open);
-            overlay?.classList.toggle('hidden', !open);
+            setAdminOverlay(open);
             setMenuButtonState(open);
         }
 
@@ -350,13 +384,13 @@ function adminFoot(): void { ?>
             if (adminDesktop.matches) {
                 const open = !savedAdminNavigationIsCollapsed();
                 nav?.classList.toggle('desktop-collapsed', !open);
-                overlay?.classList.add('hidden');
+                setAdminOverlay(false);
                 setMenuButtonState(open);
                 return;
             }
             nav?.classList.remove('desktop-collapsed');
             nav?.classList.add('-translate-x-full');
-            overlay?.classList.add('hidden');
+            setAdminOverlay(false);
             setMenuButtonState(false);
         }
 

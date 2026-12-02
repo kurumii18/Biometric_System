@@ -89,6 +89,14 @@ function ensureAttendanceScanEventsSchema(mysqli $conn): void
 function logAttendanceScanEvent(mysqli $conn, array $event): bool
 {
     try {
+        // A face with no resolved student identity is not attendance evidence.
+        // Keep it out of scan history instead of showing an "Unidentified
+        // face" row in the administrator's attendance log.
+        if (($event['student_id'] ?? null) === null
+            || (string) ($event['event_type'] ?? '') === 'unrecognized'
+            || (string) ($event['result'] ?? '') === 'unrecognized') {
+            return false;
+        }
         $eventType = in_array((string) ($event['event_type'] ?? ''), ATTENDANCE_SCAN_EVENT_TYPES, true)
             ? (string) $event['event_type']
             : 'ignored';

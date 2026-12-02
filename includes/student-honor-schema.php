@@ -1,0 +1,24 @@
+<?php
+
+/** Additive storage for current-year manual honor designations and their audit history. */
+function ensureStudentHonorSchema(mysqli $conn): void
+{
+    $conn->query("CREATE TABLE IF NOT EXISTS student_honor_designations (
+        STUDENT_ID VARCHAR(50) NOT NULL,
+        SCHOOL_YEAR VARCHAR(20) NOT NULL,
+        DESIGNATED_BY VARCHAR(100) NOT NULL,
+        DESIGNATED_AT TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (STUDENT_ID,SCHOOL_YEAR),
+        KEY IDX_STUDENT_HONOR_YEAR (SCHOOL_YEAR)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+    $conn->query("CREATE TABLE IF NOT EXISTS student_honor_designation_history (
+        ID BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        STUDENT_ID VARCHAR(50) NOT NULL,
+        SCHOOL_YEAR VARCHAR(20) NOT NULL,
+        ACTION VARCHAR(12) NOT NULL,
+        CHANGED_BY VARCHAR(100) NOT NULL,
+        CHANGED_AT TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        KEY IDX_STUDENT_HONOR_HISTORY (STUDENT_ID,SCHOOL_YEAR,CHANGED_AT)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+}

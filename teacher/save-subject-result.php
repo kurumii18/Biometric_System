@@ -1,16 +1,22 @@
 <?php
 require 'page-guard.php';
+header('Content-Type: application/json; charset=utf-8');
+http_response_code(410);
+echo json_encode(['message' => 'Teacher grade entry is no longer used. Submit a retention request from Students when needed.']);
+exit;
 require_once '../config/db_conn.php';
 require '../includes/csrf-token.php';
 require_once '../includes/student-profile-schema.php';
 require_once '../includes/teacher-assignment-schema.php';
 require_once '../includes/school-year-schema.php';
 require '../includes/student-promotion-schema.php';
+require '../includes/student-status-schema.php';
 
 ensureStudentProfileColumns($conn);
 ensureTeacherAssignmentSchema($conn);
 ensureSchoolYearRolloverSchema($conn);
 ensureStudentPromotionSchema($conn);
+ensureStudentStatusManagementSchema($conn);
 
 /**
  * Read a posted quarterly grade, returning null for a blank cell. A non-numeric
@@ -75,6 +81,8 @@ $teacherId = (int) ($_SESSION['teacher-id'] ?? 0);
  * Quarterly grade sheet (teacher/grading.php).
  * --------------------------------------------------------------- */
 if ($bulk) {
+    $_SESSION['toast'] = ['message' => 'Subject-assignment grade entry has been retired. Use the advisory grade sheet instead.', 'type' => 'error'];
+    finishGradeSheetSave($redirect);
     $studentIds = array_values(array_unique(array_filter(
         array_map('intval', (array) $_POST['student_ids']),
         fn($id) => $id > 0,
@@ -116,6 +124,7 @@ if ($bulk) {
 
     $saved = 0;
     $savedIds = [];
+    $savedStudentNumbers = [];
     $skipped = 0;
     foreach ($studentIds as $studentId) {
         $studentQuery->bind_param('is', $studentId, $enrolled);
@@ -184,9 +193,14 @@ if ($bulk) {
         if ($save->execute()) {
             $saved++;
             $savedIds[] = $studentId;
+            $savedStudentNumbers[] = $studentKey;
         } else {
             $skipped++;
         }
+    }
+
+    foreach (array_unique($savedStudentNumbers) as $savedStudentNumber) {
+        syncAutomaticAcademicRetentionRequest($conn, $savedStudentNumber, $schoolYear);
     }
 
     $message = $saved . ' student' . ($saved === 1 ? '' : 's') . ' saved for ' . $subject . '.';

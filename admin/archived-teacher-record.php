@@ -31,7 +31,7 @@ if (!$teacher) {
 
 $teacherId = (int) $teacher["TEACHER_ID"];
 
-$assignments = teacherAssignments($conn, $teacherId);
+$assignments = teacherAdvisoryHistory($conn, $teacherId);
 $placementFilters = [];
 foreach ($assignments as $assignment) {
     $grade = (int) $assignment["GRADE"];

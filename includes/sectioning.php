@@ -145,13 +145,12 @@ function assignStudentsToSections(array $studentIds, array $sections, ?int $defa
 /**
  * Finalized academic sectioning.
  *
- * Section 1 is the honor section. It is deliberately UNCAPPED: every student
- * whose exact GWA is at least 90.00 is placed in the first ordered section,
- * regardless of that section's configured capacity. Section 1 is ordered by
- * highest exact GWA, then LRN, so the roster is deterministic.
+ * Section 1 is deliberately uncapped. By default, learners with exact GWA >=
+ * 90.00 qualify; callers may instead use a manual honor list. Honor ordering
+ * is highest exact GWA, then LRN, so the roster remains deterministic.
  *
- * Every remaining student (GWA below 90.00) is distributed evenly across
- * Sections 2+ with chunkEvenly(), which assignStudentsToSections() applies
+ * Every remaining student is distributed evenly across regular sections with
+ * chunkEvenly(), which assignStudentsToSections() applies
  * while still respecting each section's configured capacity and generating
  * overflow sections when the batch is larger than the catalog.
  *
@@ -169,6 +168,8 @@ function assignStudentsByAcademicSections(
     array $orderedSections,
     array $gwaMap,
     int $defaultCapacity = DEFAULT_SECTION_CAPACITY,
+    array $manualHonorIds = [],
+    bool $manualHonorOnly = false,
 ): array {
     $orderedSections = array_values($orderedSections);
     if (!$orderedSections) {
@@ -181,9 +182,11 @@ function assignStudentsByAcademicSections(
 
     $honor = [];
     $regular = [];
+    $manualHonorLookup = array_fill_keys(array_map('strval', $manualHonorIds), true);
     foreach (array_values($studentIds) as $studentId) {
         $gwa = $gwaMap[$studentId] ?? null;
-        if ($gwa !== null && (float) $gwa >= 90.00) {
+        if (isset($manualHonorLookup[(string) $studentId])
+            || (!$manualHonorOnly && $gwa !== null && (float) $gwa >= 90.00)) {
             $honor[] = $studentId;
         } else {
             $regular[] = $studentId;
@@ -192,7 +195,7 @@ function assignStudentsByAcademicSections(
 
     // Keep Section 1 deterministic: highest exact GWA first, then LRN.
     usort($honor, static function ($left, $right) use ($gwaMap): int {
-        $comparison = ((float) $gwaMap[$right] <=> (float) $gwaMap[$left]);
+        $comparison = ((float) ($gwaMap[$right] ?? 0) <=> (float) ($gwaMap[$left] ?? 0));
         return $comparison ?: strcmp((string) $left, (string) $right);
     });
 

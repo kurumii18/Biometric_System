@@ -3,6 +3,8 @@ require_once __DIR__ . '/sectioning.php';
 require_once __DIR__ . '/student-promotion-schema.php';
 require_once __DIR__ . '/promotion-policy-schema.php';
 require_once __DIR__ . '/teacher-assignment-audit.php';
+require_once __DIR__ . '/shs-term-schema.php';
+require_once __DIR__ . '/jhs-term-schema.php';
 
 function validPromotionSchoolYear(string $year): bool
 {
@@ -34,41 +36,85 @@ function promotionResultGrade(array $result): ?float
     return $quarters ? array_sum($quarters) / count($quarters) : null;
 }
 
-/**
- * Dynamically compute a student's GWA from every numerical grade that exists.
- *
- * GWA = AVG(FINAL_GRADE), with the available-quarter average used only when a
- * final grade has not yet been recorded. This has no subject prerequisite or
- * pass/fail gate: an ungraded student receives standard administrative
- * promotion and a student with a GWA below 90.00 simply joins regular sections.
- */
+/** Compute an annual standing without ever treating absent academic data as passing. */
 function promotionAcademicStanding(array $student, array $results, array $required = []): array
 {
-    $graded = [];
-    foreach ($results as $result) {
-        $grade = promotionResultGrade($result);
-        if ($grade !== null) $graded[] = $grade;
+    $requiredKeys = [];
+    foreach ($required as $subject) {
+        $name = is_array($subject) ? ($subject['SUBJECT'] ?? '') : $subject;
+        $key = mb_strtolower(trim((string) $name));
+        if ($key !== '') $requiredKeys[$key] = trim((string) $name);
     }
-
-    $gradedCount = count($graded);
-    $average = $gradedCount > 0 ? array_sum($graded) / $gradedCount : null;
-
-    $failed = 0;
-    foreach ($graded as $grade) if ($grade < 75.00) $failed++;
+    $bySubject = [];
+    foreach ($results as $result) {
+        if ((int)($result['GRADE'] ?? $student['GRADE'] ?? 0) !== (int)($student['GRADE'] ?? 0)) continue;
+        if ((string)($result['STRAND'] ?? '') !== (string)($student['STRAND'] ?? '')) continue;
+        $key = mb_strtolower(trim((string)($result['SUBJECT'] ?? '')));
+        if ($key !== '') $bySubject[$key] = $result;
+    }
+    $issues = []; $missing = []; $incomplete = []; $graded = []; $failed = 0; $failedSubjects = [];
+    if (!$requiredKeys) $issues[] = 'Curriculum requirements are not configured.';
+    foreach ($requiredKeys as $key => $label) {
+        $result = $bySubject[$key] ?? null;
+        if (!$result) { $missing[] = $label; continue; }
+        $quarters = [];
+        foreach (['Q1_GRADE','Q2_GRADE','Q3_GRADE','Q4_GRADE'] as $column) {
+            $value = $result[$column] ?? null;
+            if ($value === null || $value === '' || !is_numeric($value) || (float)$value < 0 || (float)$value > 100) { $quarters = []; break; }
+            $quarters[] = (float)$value;
+        }
+        $final = $result['FINAL_GRADE'] ?? null;
+        $expected = $quarters ? array_sum($quarters) / 4 : null;
+        $remark = trim((string)($result['RESULT'] ?? ''));
+        if ($expected === null || $final === null || $final === '' || !is_numeric($final) || abs((float)$final - $expected) > 0.02 || $remark !== studentResultRemark($expected)) {
+            $incomplete[] = $label; continue;
+        }
+        $graded[] = $expected;
+        if ($expected < 75.00) { $failed++; $failedSubjects[] = $label; }
+    }
+    if ($missing) $issues[] = 'Missing required subject records.';
+    if ($incomplete) $issues[] = 'Incomplete or inconsistent quarterly grades.';
+    $gradedCount = count($graded); $average = $gradedCount ? array_sum($graded) / $gradedCount : null;
+    $complete = !$issues && !$missing && !$incomplete;
 
     return [
-        'complete' => true,
+        'complete' => $complete,
         'has_grades' => $gradedCount > 0,
+        'issues' => $issues,
+        'notes' => [],
+        'missing_subjects' => $missing,
+        'incomplete_subjects' => $incomplete,
+        'failed' => $failed,
+        'failed_subjects' => $failedSubjects,
+        'decision' => $complete ? studentPromotionDecision($failed) : 'Academic records incomplete',
+        'sum' => $gradedCount > 0 ? (int) round(array_sum($graded) * 10000) : 0,
+        'denominator' => $gradedCount,
+        'average' => $average,
+        'honor' => $complete && $average !== null && $average >= 90.00,
+    ];
+}
+
+/**
+ * The current school policy uses administrator-approved retention requests,
+ * not teacher-entered marks, for yearly progression. Grade tables remain as
+ * read-only history and must not block a normal promotion review.
+ */
+function promotionReasonOnlyStanding(): array
+{
+    return [
+        'complete' => true,
+        'has_grades' => false,
         'issues' => [],
         'notes' => [],
         'missing_subjects' => [],
         'incomplete_subjects' => [],
-        'failed' => $failed,
-        'decision' => studentPromotionDecision($failed),
-        'sum' => $gradedCount > 0 ? (int) round(array_sum($graded) * 10000) : 0,
-        'denominator' => $gradedCount,
-        'average' => $average,
-        'honor' => $average !== null && $average >= 90.00,
+        'failed' => 0,
+        'failed_subjects' => [],
+        'decision' => 'Promoted',
+        'sum' => 0,
+        'denominator' => 0,
+        'average' => null,
+        'honor' => false,
     ];
 }
 
@@ -80,23 +126,35 @@ function promotionContext(mysqli $conn, string $year, bool $lock = false): array
     $setting = $conn->query('SELECT ACTIVE_SCHOOL_YEAR FROM school_year_settings WHERE ID=1'.$suffix)->fetch_assoc();
     if (($setting['ACTIVE_SCHOOL_YEAR'] ?? '') !== $year) throw new RuntimeException('The school year changed. Refresh the preview.');
     $students = $conn->query("SELECT * FROM students WHERE ENROLLMENT_STATUS='Enrolled' AND COALESCE(IS_ARCHIVED,0)=0 AND COALESCE(STUDENT_STATUS,'Active')<>'Archived' AND GRADE BETWEEN 7 AND 12 ORDER BY STUDENT_ID".$suffix)->fetch_all(MYSQLI_ASSOC);
-    $archiveStudents = $conn->query("SELECT * FROM students WHERE ENROLLMENT_STATUS IN ('Transferred','Dropped','Kickout') AND COALESCE(IS_ARCHIVED,0)=0 ORDER BY STUDENT_ID".$suffix)->fetch_all(MYSQLI_ASSOC);
+    $archiveStudents = $conn->query("SELECT * FROM students WHERE ENROLLMENT_STATUS IN ('Transferred','Dropped','Expelled','Kickout') AND COALESCE(IS_ARCHIVED,0)=0 ORDER BY STUDENT_ID".$suffix)->fetch_all(MYSQLI_ASSOC);
     $stmt = $conn->prepare('SELECT * FROM student_subject_results WHERE SCHOOL_YEAR=? ORDER BY STUDENT_ID'.$suffix);
     $stmt->bind_param('s',$year); $stmt->execute(); $results = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $termStmt = $conn->prepare('SELECT * FROM student_shs_term_results WHERE SCHOOL_YEAR=? ORDER BY STUDENT_ID,TERM,SUBJECT'.$suffix);
+    $termStmt->bind_param('s',$year); $termStmt->execute(); $termResults = $termStmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $termRequiredStmt = $conn->prepare('SELECT GRADE,STRAND,SECTION,TERM,SUBJECT FROM shs_term_subjects WHERE SCHOOL_YEAR=? ORDER BY GRADE,STRAND,SECTION,TERM,SUBJECT'.$suffix);
+    $termRequiredStmt->bind_param('s',$year); $termRequiredStmt->execute(); $termRequired = $termRequiredStmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $jhsTermStmt = $conn->prepare('SELECT * FROM student_jhs_term_results WHERE SCHOOL_YEAR=? ORDER BY STUDENT_ID,TERM,SUBJECT'.$suffix);
+    $jhsTermStmt->bind_param('s',$year); $jhsTermStmt->execute(); $jhsTermResults = $jhsTermStmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $jhsRequiredStmt = $conn->prepare('SELECT GRADE,STRAND,SECTION,TERM,SUBJECT FROM jhs_term_subjects WHERE SCHOOL_YEAR=? ORDER BY GRADE,STRAND,SECTION,TERM,SUBJECT'.$suffix);
+    $jhsRequiredStmt->bind_param('s',$year); $jhsRequiredStmt->execute(); $jhsTermRequired = $jhsRequiredStmt->get_result()->fetch_all(MYSQLI_ASSOC);
     $retentionFlags = studentRetentionFlags($conn, $year);
     $sections = $conn->query('SELECT * FROM sections ORDER BY GRADE,STRAND,SORT_ORDER,SECTION_ID'.$suffix)->fetch_all(MYSQLI_ASSOC);
     $honors = $conn->query('SELECT * FROM promotion_honor_sections ORDER BY GRADE,STRAND'.$suffix)->fetch_all(MYSQLI_ASSOC);
+    $manualHonorIds = [];
+    if ($conn->query("SHOW TABLES LIKE 'student_honor_designations'")->num_rows) {
+        $honorStmt = $conn->prepare('SELECT STUDENT_ID FROM student_honor_designations WHERE SCHOOL_YEAR=? ORDER BY STUDENT_ID'.$suffix);
+        $honorStmt->bind_param('s', $year); $honorStmt->execute();
+        foreach ($honorStmt->get_result()->fetch_all(MYSQLI_ASSOC) as $row) $manualHonorIds[] = trim((string) $row['STUDENT_ID']);
+    }
     $teachers = $conn->query('SELECT TEACHER_ID,TEACHER_NAME,TEACHER_STATUS FROM teachers ORDER BY TEACHER_ID'.$suffix)->fetch_all(MYSQLI_ASSOC);
     $advisoryStmt = $conn->prepare('SELECT TEACHER_ID,SECTION_ID,RELEASED_AT FROM teacher_advisory_assignments WHERE SCHOOL_YEAR=?'.$suffix);
     $advisoryStmt->bind_param('s',$year); $advisoryStmt->execute(); $advisories = $advisoryStmt->get_result()->fetch_all(MYSQLI_ASSOC);
-    $subjectStmt = $conn->prepare('SELECT TEACHER_ID,GRADE,STRAND,SECTION,SUBJECT FROM teacher_assignments WHERE SCHOOL_YEAR=?'.$suffix);
-    $subjectStmt->bind_param('s',$year); $subjectStmt->execute(); $subjectAssignments = $subjectStmt->get_result()->fetch_all(MYSQLI_ASSOC);
     $requiredStmt = $conn->prepare('SELECT GRADE,STRAND,SUBJECT FROM promotion_required_subjects WHERE SCHOOL_YEAR=? ORDER BY GRADE,STRAND,SUBJECT'.$suffix);
     $requiredStmt->bind_param('s',$year); $requiredStmt->execute(); $required = $requiredStmt->get_result()->fetch_all(MYSQLI_ASSOC);
     $capacity = $conn->query('SELECT DEFAULT_CAPACITY FROM section_settings WHERE ID=1'.$suffix)->fetch_assoc();
-    return ['year'=>$year,'students'=>$students,'archive_students'=>$archiveStudents,'results'=>$results,'retention_flags'=>$retentionFlags,'sections'=>$sections,'honors'=>$honors,
-        'teachers'=>$teachers,'advisories'=>$advisories,'subject_assignments'=>$subjectAssignments,'required'=>$required,
-        'default'=>(int)($capacity['DEFAULT_CAPACITY'] ?? 40)];
+    return ['year'=>$year,'students'=>$students,'archive_students'=>$archiveStudents,'results'=>$results,'term_results'=>$termResults,'term_required'=>$termRequired,'jhs_term_results'=>$jhsTermResults,'jhs_term_required'=>$jhsTermRequired,'retention_flags'=>$retentionFlags,'sections'=>$sections,'honors'=>$honors,
+        'teachers'=>$teachers,'advisories'=>$advisories,'subject_assignments'=>[],'required'=>$required,
+        'manual_honor_ids'=>$manualHonorIds,'default'=>(int)($capacity['DEFAULT_CAPACITY'] ?? 40)];
 }
 
 /** Default one-to-one promotion targets. Grade 10 is routed per student. */
@@ -132,21 +190,36 @@ function buildPromotionPlan(array $context, array $targets, array $choices = [])
     if ($context['default'] < 1) throw new RuntimeException('Configure a positive default section capacity.');
     $byStudent = []; $targetMap = []; $honorIds = [];
     foreach ($context['results'] as $result) $byStudent[trim($result['STUDENT_ID'])][] = $result;
+    $termByStudent = []; $termRequirements = [];
+    foreach (($context['term_results'] ?? []) as $result) $termByStudent[trim($result['STUDENT_ID'])][] = $result;
+    foreach (($context['term_required'] ?? []) as $required) $termRequirements[(int)$required['GRADE'].'|'.$required['STRAND'].'|'.$required['SECTION']][] = $required;
+    $jhsTermByStudent = []; $jhsTermRequirements = [];
+    foreach (($context['jhs_term_results'] ?? []) as $result) $jhsTermByStudent[trim($result['STUDENT_ID'])][] = $result;
+    foreach (($context['jhs_term_required'] ?? []) as $required) $jhsTermRequirements[(int)$required['GRADE'].'|'.$required['STRAND'].'|'.$required['SECTION']][] = $required;
     foreach ($targets as $target) $targetMap[$target['FROM_GRADE'].'|'.$target['FROM_STRAND']][] = $target;
     foreach ($context['honors'] as $row) $honorIds[$row['GRADE'].'|'.$row['STRAND']] = (int)$row['SECTION_ID'];
     $outcomes = is_array($choices['outcomes'] ?? null) ? $choices['outcomes'] : [];
     $archiveReasons = is_array($choices['archive_reasons'] ?? null) ? $choices['archive_reasons'] : [];
     $strandChoices = is_array($choices['strand_choices'] ?? null) ? $choices['strand_choices'] : [];
+    $honorSectionChoices = is_array($choices['honor_sections'] ?? null) ? $choices['honor_sections'] : [];
+    $manualHonorLookup = array_fill_keys(array_map('strval', $context['manual_honor_ids'] ?? []), true);
+    $sectioningSeed = filter_var($choices['sectioning_seed'] ?? null, FILTER_VALIDATE_INT);
+    if ($sectioningSeed === null) {
+        $sectioningSeed = hexdec(substr(hash('sha256', (string) ($context['year'] ?? 'rollover')), 0, 7)) + 1;
+    }
+    if ($sectioningSeed === false || $sectioningSeed < 1 || $sectioningSeed > 2147483646) {
+        throw new RuntimeException('The sectioning preview expired. Refresh and review the rollover again.');
+    }
     $requireGrade10Strands = !empty($choices['require_grade10_strands']);
     $retentionFlags = is_array($context['retention_flags'] ?? null) ? $context['retention_flags'] : [];
-    $plan = ['year'=>$context['year'],'students'=>[],'archives'=>[],'destinations'=>[],'retained_destinations'=>[],'reviews'=>[],
-        'summary'=>['promoted'=>0,'honor'=>0,'regular'=>0,'retained'=>0,'remedial'=>0,'graduated'=>0,'transferred'=>0,'dropped'=>0,'kickout'=>0,'incomplete'=>0],
-        'targets'=>$targets,'choices'=>['outcomes'=>$outcomes,'archive_reasons'=>$archiveReasons,'strand_choices'=>$strandChoices],
+    $plan = ['year'=>$context['year'],'students'=>[],'archives'=>[],'destinations'=>[],'retained_destinations'=>[],'pending_strand'=>[],'reviews'=>[],
+        'summary'=>['promoted'=>0,'honor'=>0,'regular'=>0,'retained'=>0,'remedial'=>0,'graduated'=>0,'transferred'=>0,'dropped'=>0,'expelled'=>0,'incomplete'=>0,'pending_strand'=>0],
+        'targets'=>$targets,'choices'=>['outcomes'=>$outcomes,'archive_reasons'=>$archiveReasons,'strand_choices'=>$strandChoices,'honor_sections'=>$honorSectionChoices],
         'assignment_diagnostics'=>teacherAssignmentDiagnostics(
             $context['teachers'] ?? [], $context['advisories'] ?? [], $context['subject_assignments'] ?? [],
             $context['sections'] ?? [], $context['students'] ?? [], $context['required'] ?? [],
         ),
-        'blocked'=>false];
+        'blocked'=>false, 'academic_incomplete'=>false];
 
     $sectionsByDestination = []; $knownNames = [];
     foreach ($context['sections'] as $section) {
@@ -166,37 +239,35 @@ function buildPromotionPlan(array $context, array $targets, array $choices = [])
     foreach ($context['students'] as $student) {
         if ($student['ENROLLMENT_STATUS'] !== 'Enrolled' || !empty($student['IS_ARCHIVED'])) continue;
         $id = trim($student['STUDENT_ID']); $key = $student['GRADE'].'|'.$student['STRAND'];
-        $standing = promotionAcademicStanding($student, $byStudent[$id] ?? []);
+        $requiredSubjects = array_values(array_map(
+            static fn(array $required): string => (string)$required['SUBJECT'],
+            array_filter($context['required'] ?? [], static fn(array $required): bool =>
+                (int)($required['GRADE'] ?? 0) === (int)$student['GRADE']
+                && (string)($required['STRAND'] ?? '') === (string)$student['STRAND'])
+        ));
+        $termRequiredSubjects = $termRequirements[(int)$student['GRADE'].'|'.$student['STRAND'].'|'.$student['SECTION']] ?? [];
+        $jhsTermRequiredSubjects = $jhsTermRequirements[(int)$student['GRADE'].'|'.$student['STRAND'].'|'.$student['SECTION']] ?? [];
+        $standing = promotionReasonOnlyStanding();
+        if (!$standing['complete']) {
+            $plan['academic_incomplete'] = true;
+            $plan['summary']['incomplete']++;
+            $reason = implode(' ', array_merge($standing['issues'], $standing['missing_subjects'], $standing['incomplete_subjects']));
+            $plan['reviews'][] = ['student'=>$id, 'name'=>$student['STUDENT_NAME'], 'reason'=>$reason ?: 'Academic records incomplete.'];
+        }
         // Grade 12 completion requires passing the assigned subjects. Unlike
         // lower grades, a failed Grade 12 subject keeps the learner in Grade
         // 12 instead of sending them through graduation/archive.
-        if ((int) $student['GRADE'] === 12 && $standing['failed'] > 0) {
+        if ((int) $student['GRADE'] === 12 && (!$standing['complete'] || $standing['failed'] > 0)) {
             $standing['decision'] = 'Retained';
-            $standing['grade12_failed'] = true;
+            $standing['grade12_failed'] = $standing['failed'] > 0;
+            $standing['grade12_incomplete'] = !$standing['complete'];
         }
         $override = trim((string) ($outcomes[$id] ?? ''));
-        $allowedOutcomes = (int) $student['GRADE'] === 12
-            ? ['', 'Transferred', 'Dropped', 'Kickout']
-            : ['', 'Retained', 'Transferred', 'Dropped', 'Kickout'];
+        $allowedOutcomes = (int) $student['GRADE'] === 12 ? [''] : ['', 'Retained'];
         if (!in_array($override, $allowedOutcomes, true)) {
             throw new RuntimeException('Invalid promotion outcome for '.$id.'.');
         }
-        if (in_array($override, ['Transferred', 'Dropped', 'Kickout'], true)) {
-            $archiveReason = trim((string) ($archiveReasons[$id] ?? ''));
-            if ($archiveReason === '' || mb_strlen($archiveReason) > 230) {
-                throw new RuntimeException('Enter an archive reason for '.$id.' before selecting '.$override.'.');
-            }
-            $plan['archives'][$id] = [
-                'student' => $student,
-                'reason' => $override,
-                'archive_reason' => $override . ': ' . $archiveReason,
-                'standing' => ['average' => null, 'decision' => $override],
-                'placement' => null,
-            ];
-            $plan['summary'][strtolower($override)]++;
-            continue;
-        }
-        $persistedRetention = (int) $student['GRADE'] >= 7 && (int) $student['GRADE'] <= 10
+        $persistedRetention = (int) $student['GRADE'] >= 7 && (int) $student['GRADE'] <= 12
             && !empty($retentionFlags[$id]);
         if ($persistedRetention || $override === 'Retained') {
             $standing['decision'] = 'Retained';
@@ -209,7 +280,7 @@ function buildPromotionPlan(array $context, array $targets, array $choices = [])
             $plan['summary']['retained']++;
             // Retained learners stay in their source grade and are sectioned
             // before promotion destinations reserve their remaining seats.
-            if ((int) $student['GRADE'] >= 7 && (int) $student['GRADE'] <= 10) {
+            if ((int) $student['GRADE'] >= 7 && (int) $student['GRADE'] <= 12) {
                 $retainedPools[$key][] = $id;
             }
             continue;
@@ -224,7 +295,22 @@ function buildPromotionPlan(array $context, array $targets, array $choices = [])
         if ((int) $student['GRADE'] === 10) {
             $postedStrand = $strandChoices[$id] ?? '';
             $strand = is_string($postedStrand) ? trim($postedStrand) : '';
-            if ($strand === '' && !$requireGrade10Strands) $strand = 'Academic';
+            // Grade 10 completers must not be presumed to have chosen a
+            // Grade 11 strand. During an administrator-reviewed rollover,
+            // advance them in a pending, unassigned state until the learner's
+            // choice is recorded. The non-review fallback remains for legacy
+            // callers that do not request this safeguard.
+            if ($strand === '' && $requireGrade10Strands) {
+                $standing['decision'] = 'Pending strand selection';
+                $plan['students'][$id]['standing'] = $standing;
+                $plan['pending_strand'][$id] = $plan['students'][$id];
+                $plan['summary']['pending_strand']++;
+                // The learner has passed Grade 10 and is promoted to Grade
+                // 11; only the senior-high strand and section remain pending.
+                $plan['summary']['promoted']++;
+                continue;
+            }
+            if ($strand === '') $strand = 'Academic';
             if (!in_array($strand, ['Academic','Techpro'], true)) throw new RuntimeException('Choose Academic or Techpro for Grade 10 student '.$id.'.');
             $destinationKey = '11|'.$strand;
             $plan['destinations'][$destinationKey] ??= ['grade'=>11,'strand'=>$strand,'ids'=>[]];
@@ -237,7 +323,7 @@ function buildPromotionPlan(array $context, array $targets, array $choices = [])
     foreach (($context['archive_students'] ?? []) as $student) {
         $id = trim((string) $student['STUDENT_ID']);
         $status = (string) $student['ENROLLMENT_STATUS'];
-        if (!in_array($status, ['Transferred','Dropped','Kickout'], true)) continue;
+        if (!in_array($status, ['Transferred','Dropped','Expelled','Kickout'], true)) continue;
         $plan['archives'][$id] = [
             'student' => $student,
             'reason' => $status,
@@ -264,6 +350,14 @@ function buildPromotionPlan(array $context, array $targets, array $choices = [])
         $plan['destinations'][$destinationKey]['ids'] = array_merge(
             $plan['destinations'][$destinationKey]['ids'], $ids,
         );
+    }
+
+    foreach ($honorSectionChoices as $destinationKey => $sectionId) {
+        if (!is_string($destinationKey) || !isset($plan['destinations'][$destinationKey])
+            || !ctype_digit((string) $sectionId)
+            || !array_intersect($plan['destinations'][$destinationKey]['ids'] ?? [], array_keys($manualHonorLookup))) {
+            throw new RuntimeException('Choose an honor section only for a destination with selected honor students.');
+        }
     }
 
     // Retention pools are deliberately separate from promotion destinations:
@@ -334,11 +428,14 @@ function buildPromotionPlan(array $context, array $targets, array $choices = [])
         $ids = $destination['ids'];
         sort($ids, SORT_STRING);
 
-        // Section 1 is the honor section. An explicit administrator
-        // designation wins; otherwise the first catalog section (lowest
-        // SORT_ORDER/SECTION_ID) is used automatically.
+        // The administrator's honor list determines Section 1. Remaining
+        // learners are randomized and evenly split across two other sections.
         $honor = null;
-        $honorId = $honorIds[$key] ?? 0;
+        $honorId = isset($honorSectionChoices[$key]) && ctype_digit((string) $honorSectionChoices[$key])
+            ? (int) $honorSectionChoices[$key] : ($honorIds[$key] ?? 0);
+        if ($honorId > 0 && !array_filter($sections, static fn(array $section): bool => (int) $section['SECTION_ID'] === $honorId)) {
+            throw new RuntimeException('Choose an active honor section for each destination.');
+        }
         foreach ($sections as $section) {
             if ($honorId > 0 && (int) $section['SECTION_ID'] === $honorId) { $honor = $section; break; }
         }
@@ -362,52 +459,45 @@ function buildPromotionPlan(array $context, array $targets, array $choices = [])
             $sections,
             static fn(array $section): bool => empty($section['IS_HONOR']),
         ));
-
-        if (!$honor) throw new RuntimeException('Section 1 could not be prepared for the destination grade.');
-
-        // Section 1 is based only on the computed GWA. Missing grade rows are
-        // regular administrative placements, never an execution error.
-        $gwaByStudent = [];
-        foreach ($ids as $id) $gwaByStudent[$id] = $plan['students'][$id]['standing']['average'];
-        $honorCount = 0;
-        $regular = [];
-        foreach ($ids as $id) {
-            $gwa = $gwaByStudent[$id] ?? null;
-            if ($gwa !== null && (float) $gwa >= 90.00) $honorCount++;
-            else $regular[] = $id;
+        $regularSections = array_slice($regularSections, 0, 2);
+        $regularIndex = count($sections) + 1;
+        while (count($regularSections) < 2) {
+            do { $name = generatedSectionName($destination['grade'], $destination['strand'], $regularIndex++); }
+            while (isset($knownNames[strtolower($name)]));
+            $knownNames[strtolower($name)] = true;
+            $regularSections[] = [
+                'SECTION_ID'=>0,'SECTION'=>$name,'GRADE'=>$destination['grade'],'STRAND'=>$destination['strand'],
+                'CAPACITY'=>$context['default'],'SORT_ORDER'=>1000 + $regularIndex,'IS_HONOR'=>false,
+                'EXISTING_COUNT'=>0,'VIRTUAL'=>true,
+            ];
         }
 
-        // Section 1 is uncapped, so no honor qualifier is routed to the regular
-        // pool. The overflow term documents the reviewed capacity rule: reserve
-        // room for the regular students plus any honor load beyond Section 1's
-        // configured capacity, so a large honor batch cannot under-provision
-        // the regular sections.
-        $spillover = max(0, $honorCount - sectionCapacity($honor, $context['default']));
+        if (!$honor) throw new RuntimeException('Section 1 could not be prepared for the destination grade.');
+        $destination['honor_section'] = $honor;
+
+        // Honor placement is manual; a high average alone never overrides the
+        // administrator's honor selection.
+        $gwaByStudent = [];
+        foreach ($ids as $id) $gwaByStudent[$id] = $plan['students'][$id]['standing']['average'];
+        $regular = array_values(array_filter($ids, static fn(string $id): bool => !isset($manualHonorLookup[$id])));
+        usort($ids, static fn(string $left, string $right): int =>
+            strcmp(hash('sha256', $sectioningSeed.'|'.$key.'|'.$left), hash('sha256', $sectioningSeed.'|'.$key.'|'.$right)));
 
         $available = 0;
         foreach ($regularSections as $section) {
             $available += max(0, sectionCapacity($section, $context['default']) - $section['EXISTING_COUNT']);
         }
-        $next = count($sections) + 1;
-        while ($available < count($regular) + $spillover) {
-            do { $name = generatedSectionName($destination['grade'], $destination['strand'], $next++); }
-            while (isset($knownNames[strtolower($name)]));
-            $knownNames[strtolower($name)] = true;
-            $regularSections[] = [
-                'SECTION_ID'=>0,'SECTION'=>$name,'GRADE'=>$destination['grade'],'STRAND'=>$destination['strand'],
-                'CAPACITY'=>$context['default'],'SORT_ORDER'=>1000+$next,'IS_HONOR'=>false,
-                'EXISTING_COUNT'=>0,'VIRTUAL'=>true,
-            ];
-            $available += $context['default'];
-        }
+        if ($available < count($regular)) throw new RuntimeException('The two regular sections do not have enough available seats. Increase their capacities before rollover.');
 
         $sectioned = assignStudentsByAcademicSections(
             $ids, array_merge([$honor], $regularSections), $gwaByStudent, $context['default'],
+            array_values(array_filter($ids, static fn(string $id): bool => isset($manualHonorLookup[$id]))),
+            true,
         );
         $qualified = $sectioned['honor'];
         $regular = $sectioned['regular'];
-        // Uncapped honor means reserved spillover capacity is usually never
-        // occupied; drop empty generated sections before they are persisted.
+        // Keep the plan limited to the chosen honor section and two regular
+        // sections; empty virtual sections are not written to the database.
         $groups = array_values(array_filter(
             $sectioned['groups'],
             static fn(array $group): bool => !empty($group['students']) || empty($group['section']['VIRTUAL']),
@@ -431,8 +521,12 @@ function buildPromotionPlan(array $context, array $targets, array $choices = [])
     }
     unset($destination);
 
-    // Only an empty enrolled roster stops the advisory-class rollover.
-    $plan['blocked'] = !$plan['students'];
-    $plan['fingerprint'] = hash('sha256', json_encode([$context, $targets, $plan['choices']], JSON_THROW_ON_ERROR));
+    // Incomplete academic records block execution; they can never be inferred as passing.
+    $plan['blocked'] = !$plan['students'] || $plan['academic_incomplete'];
+    // The fingerprint protects the reviewed academic/placement snapshot.
+    // Administrator choices are submitted with the final confirmation and
+    // validated again by the runner, so changing a Grade 10 strand choice in
+    // the open review must not invalidate an otherwise current preview.
+    $plan['fingerprint'] = hash('sha256', json_encode([$context, $targets, $sectioningSeed], JSON_THROW_ON_ERROR));
     return $plan;
 }

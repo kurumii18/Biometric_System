@@ -46,9 +46,6 @@ function ensureTeacherAccessSchema(mysqli $conn): void
     if (!isset($indexes['uq_section_year'])) {
         $conn->query('ALTER TABLE teacher_advisory_assignments ADD UNIQUE KEY uq_section_year (SCHOOL_YEAR,ACTIVE_SECTION_ID)');
     }
-    if (!$conn->query("SHOW FULL TABLES LIKE 'current_teacher_subject_assignments'")->num_rows) {
-        $conn->query("CREATE VIEW current_teacher_subject_assignments AS SELECT ta.* FROM teacher_assignments ta JOIN school_year_settings sy ON sy.ID=1 AND sy.ACTIVE_SCHOOL_YEAR=ta.SCHOOL_YEAR JOIN teachers t ON t.TEACHER_ID=ta.TEACHER_ID AND t.TEACHER_STATUS='Active'");
-    }
     if (!$conn->query("SHOW FULL TABLES LIKE 'current_teacher_advisory_assignments'")->num_rows) {
         installTeacherAdvisoryView($conn);
     }
@@ -74,6 +71,17 @@ function activeTeacherSchoolYear(mysqli $conn): string
 function teacherAdvisoryAssignments(mysqli $conn, int $teacherId): array
 {
     $stmt = $conn->prepare('SELECT * FROM current_teacher_advisory_assignments WHERE TEACHER_ID=?');
+    $stmt->bind_param('i', $teacherId);
+    $stmt->execute();
+    return $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+}
+
+/** Read-only advisory history for archived teacher records. */
+function teacherAdvisoryHistory(mysqli $conn, int $teacherId): array
+{
+    $stmt = $conn->prepare('SELECT s.GRADE,s.STRAND,s.SECTION,\'\' AS SUBJECT,a.SCHOOL_YEAR,a.RELEASED_AT
+        FROM teacher_advisory_assignments a JOIN sections s ON s.SECTION_ID=a.SECTION_ID
+        WHERE a.TEACHER_ID=? ORDER BY a.SCHOOL_YEAR DESC,a.CREATED_AT DESC');
     $stmt->bind_param('i', $teacherId);
     $stmt->execute();
     return $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
@@ -204,10 +212,10 @@ function carryForwardTeacherAssignments(mysqli $conn, string $fromYear, string $
 function teacherAdvisorySelect(mysqli $conn, int $teacherId = 0): void
 {
     $selected = teacherAdvisoryAssignments($conn, $teacherId)[0]['SECTION_ID'] ?? 0;
-    echo '<label class="block text-sm font-bold text-slate-700">Advisory section (active school year)<select name="advisory_section_id" required class="mt-2 w-full rounded-xl border border-slate-300 px-4 py-3"><option value="">Choose one advisory section</option>';
+    echo '<label class="block text-sm font-bold text-slate-700">Advisory grade and section (active school year)<select name="advisory_section_id" required class="mt-2 w-full rounded-xl border border-slate-300 px-4 py-3"><option value="">Choose an advisory grade and section</option>';
     foreach ($conn->query("SELECT s.* FROM sections s WHERE s.IS_ACTIVE=1 AND NOT EXISTS (
         SELECT 1 FROM current_teacher_advisory_assignments a WHERE a.SECTION_ID=s.SECTION_ID AND a.TEACHER_ID<>".(int)$teacherId.") ORDER BY s.GRADE,s.SORT_ORDER,s.SECTION") as $section) {
         echo '<option value="'.(int)$section['SECTION_ID'].'" '.((int)$selected===(int)$section['SECTION_ID']?'selected':'').'>' . htmlspecialchars('Grade '.$section['GRADE'].' | '.$section['SECTION'].' '.$section['STRAND']) . '</option>';
     }
-    echo '</select></label><p class="text-sm text-slate-500">Exactly one adviser per section and school year. Only available sections and your current advisory are listed. Subject teaching assignments grant grading access separately.</p>';
+    echo '</select></label><p class="text-sm text-slate-500">Exactly one adviser per section and school year. Only available sections and your current advisory are listed. Advisory ownership grants portal and grading access.</p>';
 }

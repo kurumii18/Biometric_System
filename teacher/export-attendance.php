@@ -14,6 +14,7 @@ $date = $_GET["date"] ?? date("Y-m-d");
 $student = trim($_GET["student"] ?? "");
 $allDates = ($_GET["all_dates"] ?? "") === "1";
 $teacherId = (int) ($_SESSION["teacher-id"] ?? 0);
+$advisories = teacherAdvisoryAssignments($conn, $teacherId);
 if (!$allDates && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
     http_response_code(400);
     exit("Invalid date.");
@@ -32,7 +33,7 @@ if ($allDates) {
            INNER JOIN current_teacher_advisory_assignments ta ON ta.TEACHER_ID=?
                 AND ta.GRADE=s.GRADE
                 AND (ta.SECTION=s.SECTION AND ta.STRAND=s.STRAND)
-          WHERE s.ENROLLMENT_STATUS='Enrolled' AND a.STUDENT_ID=?
+          WHERE a.STUDENT_ID=?
           ORDER BY a.TIME_IN DESC",
     );
     $stmt->bind_param("is", $teacherId, $student);
@@ -46,7 +47,7 @@ if ($allDates) {
            INNER JOIN current_teacher_advisory_assignments ta ON ta.TEACHER_ID=?
                 AND ta.GRADE=s.GRADE
                 AND (ta.SECTION=s.SECTION AND ta.STRAND=s.STRAND)
-          WHERE s.ENROLLMENT_STATUS='Enrolled' AND DATE(a.TIME_IN)=?
+          WHERE DATE(a.TIME_IN)=?
             AND (?='all' OR s.SECTION=?)
             AND (?=0 OR s.GRADE=?)
             AND (?='' OR a.STUDENT_ID=?)
@@ -89,13 +90,31 @@ while ($row = $result->fetch_assoc()) {
         $row["ATTENDANCE_NOTE"] ?? "",
     ];
 }
-$fileSuffix = $allDates ? "all-dates" : $date;
+$filenameAssignment = null;
+if ($section !== 'all') {
+    foreach ($advisories as $advisory) {
+        if ((string) $advisory['SECTION'] !== $section) continue;
+        if ($grade > 0 && (int) $advisory['GRADE'] !== $grade) continue;
+        $filenameAssignment = $advisory;
+        break;
+    }
+}
+if ($filenameAssignment) {
+    $filenameScope = 'grade-' . (int) $filenameAssignment['GRADE'] . '-section-' . (string) $filenameAssignment['SECTION'];
+} elseif ($grade > 0) {
+    $filenameScope = 'grade-' . $grade . '-all-sections';
+} elseif ($student !== '' && $rows) {
+    $rowGrade = preg_replace('/^Grade\s+/i', '', (string) $rows[0][2]);
+    $filenameScope = 'grade-' . $rowGrade . '-section-' . (string) $rows[0][3];
+} elseif (count($advisories) === 1) {
+    $filenameScope = 'grade-' . (int) $advisories[0]['GRADE'] . '-section-' . (string) $advisories[0]['SECTION'];
+} else {
+    $filenameScope = 'all-advisory-sections';
+}
+$filenameScope = trim((string) preg_replace('/[^A-Za-z0-9]+/', '-', $filenameScope), '-');
+$fileSuffix = $allDates ? 'all-dates' : $date;
 downloadAttendanceXlsx(
-    "attendance-" .
-        preg_replace("/[^A-Za-z0-9_-]/", "_", $section) .
-        "-" .
-        $fileSuffix .
-        ".xlsx",
+    'attendance-' . $filenameScope . '-' . $fileSuffix . '.xlsx',
     [
         "LRN",
         "Student Name",

@@ -16,7 +16,7 @@ $teacherId = (int) ($_SESSION["teacher-id"] ?? 0);
 $assignments = teacherAdvisoryAssignments($conn, $teacherId);
 if (!$assignments) {
     teacherHead('Students'); teacherShell('Students');
-    echo '<div class="mb-6 flex flex-wrap justify-between gap-3"><h2 class="text-2xl font-black">Assigned classes</h2><a href="grading.php" class="btn btn-secondary">Grading</a></div><section class="card p-5"><p class="font-bold">No advisory section assigned for this school year.</p><p class="mt-2 text-sm text-slate-500">Ask the administrator to assign your advisory section for the active school year.</p></section>';
+    echo '<div class="mb-6 flex flex-wrap justify-between gap-3"><h2 class="text-2xl font-black">Assigned classes</h2></div><section class="card p-5"><p class="font-bold">No advisory section assigned for this school year.</p><p class="mt-2 text-sm text-slate-500">Ask the administrator to assign your advisory section for the active school year.</p></section>';
     teacherFoot(); exit;
 }
 

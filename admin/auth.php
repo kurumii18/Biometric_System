@@ -6,9 +6,15 @@ require "../includes/default-admin.php";
 require "../includes/teacher-profile-schema.php";
 ensureTeacherProfileColumns($conn);
 ensureDefaultAdministrator($conn);
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    $_SESSION['login-error'] = 'Please sign in using the form below.';
+    header('Location: login.php');
+    exit;
+}
 if (!hash_equals($_SESSION["csrf_token"] ?? "", $_POST["csrf_token"] ?? "")) {
-    http_response_code(400);
-    exit("Invalid request.");
+    $_SESSION['login-error'] = 'Your sign-in session expired. Please try again.';
+    header('Location: login.php');
+    exit;
 }
 $email = sanitize($_POST["username"] ?? "");
 $inputPassword = $_POST["password"] ?? "";

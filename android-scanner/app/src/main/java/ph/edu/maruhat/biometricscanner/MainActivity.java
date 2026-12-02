@@ -137,7 +137,7 @@ public class MainActivity extends AppCompatActivity {
     .build();
   private SharedPreferences preferences;
   private EditText serverInput;
-  private TextView loginStatus, scannerStatus, serverDetectionStatus;
+  private TextView loginStatus, scannerStatus, serverDetectionStatus, attendanceNotice;
   private TextView scanResultAction, scanResultName;
   private Button loginButton, startButton;
   private Button detectServerButton;
@@ -157,6 +157,7 @@ public class MainActivity extends AppCompatActivity {
   private ScheduledFuture<?> sessionKeepAliveTask;
   private volatile boolean scanning = false;
   private volatile boolean scannerTransitioning = false;
+  private volatile boolean attendanceAvailable = true;
   private String baseUrl;
   private String scannerName = "Mobile scanner",
     scannerId = "";
@@ -664,6 +665,7 @@ public class MainActivity extends AppCompatActivity {
     stopScanner();
     bottomControls = null;
     scannerStatus = null;
+    attendanceNotice = null;
     scanToastCard = null;
     scanResultCard = null;
 
@@ -700,7 +702,13 @@ public class MainActivity extends AppCompatActivity {
     copy.setPadding(0, dp(8), 0, dp(12));
     card.addView(copy);
 
-    startButton = button("Start attendance", Color.rgb(37, 99, 235));
+    attendanceNotice = text("Checking today's attendance schedule...", 14, Color.rgb(253, 230, 138));
+    attendanceNotice.setPadding(0, 0, 0, dp(12));
+    attendanceNotice.setVisibility(View.VISIBLE);
+    card.addView(attendanceNotice);
+
+    startButton = button("Checking school day...", Color.rgb(37, 99, 235));
+    startButton.setEnabled(false);
     card.addView(startButton, new LinearLayout.LayoutParams(-1, dp(52)));
     Button backButton = button("Go back", Color.rgb(71, 85, 105));
     LinearLayout.LayoutParams backParams = new LinearLayout.LayoutParams(
@@ -718,7 +726,13 @@ public class MainActivity extends AppCompatActivity {
     updateParams.topMargin = dp(4);
     card.addView(updateButton, updateParams);
 
-    startButton.setOnClickListener(v -> showActiveScanner());
+    startButton.setOnClickListener(v -> {
+      if (!attendanceAvailable) {
+        showAttendanceUnavailableNotice();
+        return;
+      }
+      showActiveScanner();
+    });
     backButton.setOnClickListener(v -> showLogin());
     updateButton.setOnClickListener(v -> downloadUpdate());
     FrameLayout.LayoutParams cardParams = new FrameLayout.LayoutParams(
@@ -729,8 +743,75 @@ public class MainActivity extends AppCompatActivity {
     cardParams.setMargins(dp(24), dp(24), dp(24), dp(24));
     shell.addView(card, cardParams);
     setContentView(shell);
+    refreshAttendanceAvailability();
     checkForUpdate();
     startSessionKeepAlive();
+  }
+
+  /** Fetches the same calendar decision enforced by the scan endpoint. */
+  private void refreshAttendanceAvailability() {
+    attendanceAvailable = false;
+    networkExecutor.execute(() -> {
+      try (
+        Response response = http
+          .newCall(
+            new Request.Builder()
+              .url(baseUrl + "api/mobile-attendance-status.php")
+              .build()
+          )
+          .execute()
+      ) {
+        String payload = response.body() == null ? "" : response.body().string();
+        JSONObject json = new JSONObject(payload);
+        if (response.code() == 401) {
+          runOnUiThread(this::showLogin);
+          return;
+        }
+        if (!response.isSuccessful() || !json.optBoolean("ok", false)) {
+          throw new IOException(json.optString("message", "Could not check today's schedule."));
+        }
+        boolean available = json.optBoolean("is_school_day", true);
+        boolean gradeScoped = json.optBoolean("is_grade_scoped", false);
+        String message = json.optString(
+          "message",
+          available ? "Attendance is available today." : "Attendance is unavailable today."
+        );
+        runOnUiThread(() -> applyAttendanceAvailability(available, message, gradeScoped));
+      } catch (Exception ignored) {
+        // A temporary calendar check failure must not prevent a scanner from
+        // working. The server will still reject a non-school-day scan safely.
+        runOnUiThread(() -> applyAttendanceAvailability(
+          true,
+          "Could not check today's schedule. Attendance can still be started.",
+          true
+        ));
+      }
+    });
+  }
+
+  private void applyAttendanceAvailability(boolean available, String message, boolean gradeScoped) {
+    if (attendanceNotice == null || startButton == null) return;
+    attendanceAvailable = available;
+    if (available) {
+      attendanceNotice.setText(message);
+      attendanceNotice.setTextColor(Color.rgb(191, 219, 254));
+      attendanceNotice.setVisibility(gradeScoped ? View.VISIBLE : View.GONE);
+      startButton.setEnabled(true);
+      startButton.setText("Start attendance");
+      startButton.setAlpha(1f);
+      return;
+    }
+    attendanceNotice.setText(message);
+    attendanceNotice.setTextColor(Color.rgb(253, 230, 138));
+    attendanceNotice.setVisibility(View.VISIBLE);
+    startButton.setEnabled(false);
+    startButton.setText("No classes today");
+    startButton.setAlpha(.62f);
+  }
+
+  private void showAttendanceUnavailableNotice() {
+    if (attendanceNotice == null) return;
+    Toast.makeText(this, attendanceNotice.getText(), Toast.LENGTH_LONG).show();
   }
 
   private void showActiveScanner() {

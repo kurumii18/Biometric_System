@@ -1,6 +1,9 @@
 <?php
 require_once __DIR__ . '/promotion-planner.php';
 require_once __DIR__ . '/teacher-access-schema.php';
+require_once __DIR__ . '/student-status-schema.php';
+require_once __DIR__ . '/student-honor-schema.php';
+require_once __DIR__ . '/graduation-eligibility.php';
 
 function promotionPlacementState(array $student): array
 {
@@ -14,12 +17,19 @@ function promotionPlacementState(array $student): array
 /** All validation, new sections, history and changes share one transaction. */
 function executePromotionRollover(mysqli $conn, string $year, array $targets, array $choices, string $previewHash, string $administrator): array
 {
+    ensurePromotionPolicySchema($conn);
+    ensureStudentHonorSchema($conn);
     $conn->begin_transaction();
     try {
         $context = promotionContext($conn,$year,true);
         $choices['require_grade10_strands'] = true;
         $plan = buildPromotionPlan($context,$targets,$choices);
-        if ($plan['blocked']) throw new RuntimeException('Rollover blocked: no enrolled students are available for promotion.');
+        if ($plan['blocked']) {
+            if (!empty($plan['academic_incomplete'])) {
+                throw new RuntimeException('Rollover blocked: complete and review all required academic records first.');
+            }
+            throw new RuntimeException('Rollover blocked: no enrolled students are available for promotion.');
+        }
         if ($previewHash === '' || !hash_equals($plan['fingerprint'],$previewHash)) throw new RuntimeException('Grades, placement settings, students or targets changed. Refresh and review the preview before confirming.');
         $parts = explode('-',$year); $nextYear = ((int)$parts[0]+1).'-'.((int)$parts[1]+1);
         $run = $conn->prepare('INSERT INTO school_year_rollover_runs (SOURCE_YEAR,TARGET_YEAR,PREVIEW_HASH) VALUES (?,?,?)');
@@ -37,6 +47,37 @@ function executePromotionRollover(mysqli $conn, string $year, array $targets, ar
             $insertSection->bind_param('sisii',$section['SECTION'],$section['GRADE'],$section['STRAND'],$section['CAPACITY'],$section['SORT_ORDER']); $insertSection->execute();
             $track->bind_param('ssisi',$year,$section['SECTION'],$section['GRADE'],$section['STRAND'],$runId); $track->execute(); $created++;
         }
+        if (!empty($choices['honor_sections']) && is_array($choices['honor_sections'])) {
+            $findHonorSection = $conn->prepare('SELECT SECTION_ID FROM sections WHERE SECTION=? AND GRADE=? AND STRAND=? LIMIT 1');
+            $previousHonor = $conn->prepare('SELECT SECTION_ID FROM promotion_honor_sections WHERE GRADE=? AND STRAND=? FOR UPDATE');
+            $saveHonorSnapshot = $conn->prepare('INSERT INTO school_year_rollover_honor_sections (RUN_ID,GRADE,STRAND,PREVIOUS_SECTION_ID,APPLIED_SECTION_ID) VALUES (?,?,?,?,?)');
+            $saveHonor = $conn->prepare('INSERT INTO promotion_honor_sections (GRADE,STRAND,SECTION_ID) VALUES (?,?,?) ON DUPLICATE KEY UPDATE SECTION_ID=VALUES(SECTION_ID)');
+            $conflictHonor = $conn->prepare('SELECT COUNT(*) total FROM promotion_honor_sections WHERE SECTION_ID=? AND NOT (GRADE=? AND STRAND=?)');
+            foreach ($choices['honor_sections'] as $destinationKey => $requestedSectionId) {
+                if (!isset($plan['destinations'][$destinationKey])) continue;
+                $destination = $plan['destinations'][$destinationKey];
+                $honorSection = $destination['honor_section'] ?? [];
+                $sectionId = (int) ($honorSection['SECTION_ID'] ?? 0);
+                if ($sectionId <= 0) {
+                    $sectionName = (string) ($honorSection['SECTION'] ?? '');
+                    $sectionGrade = (int) $destination['grade'];
+                    $sectionStrand = (string) $destination['strand'];
+                    $findHonorSection->bind_param('sis', $sectionName, $sectionGrade, $sectionStrand);
+                    $findHonorSection->execute();
+                    $sectionId = (int) ($findHonorSection->get_result()->fetch_assoc()['SECTION_ID'] ?? 0);
+                }
+                if ($sectionId <= 0 || $sectionId !== (int) $requestedSectionId) throw new RuntimeException('The selected honor section changed. Refresh the rollover review.');
+                $grade = (int) $destination['grade']; $strand = (string) $destination['strand'];
+                $conflictHonor->bind_param('iis', $sectionId, $grade, $strand); $conflictHonor->execute();
+                if ((int) ($conflictHonor->get_result()->fetch_assoc()['total'] ?? 0) > 0) throw new RuntimeException('The selected section is already configured for another honor group.');
+                $previousHonor->bind_param('is', $grade, $strand); $previousHonor->execute();
+                $previousRow = $previousHonor->get_result()->fetch_assoc();
+                $previousSectionId = $previousRow === null ? null : (int) $previousRow['SECTION_ID'];
+                $saveHonorSnapshot->bind_param('iisii', $runId, $grade, $strand, $previousSectionId, $sectionId);
+                $saveHonorSnapshot->execute();
+                $saveHonor->bind_param('isi', $grade, $strand, $sectionId); $saveHonor->execute();
+            }
+        }
         // Only fill missing active-year snapshots; older attendance is never rewritten.
         $start = $parts[0].'-06-01'; $end = $parts[1].'-06-01';
         $attendance = $conn->prepare("UPDATE attendance a JOIN students s ON TRIM(s.STUDENT_ID)=TRIM(a.STUDENT_ID)
@@ -47,12 +88,38 @@ function executePromotionRollover(mysqli $conn, string $year, array $targets, ar
         $decision = $conn->prepare('INSERT INTO student_promotion_decisions (STUDENT_ID,SCHOOL_YEAR,FAILED_SUBJECTS,DECISION,IS_RETAINED) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE FAILED_SUBJECTS=VALUES(FAILED_SUBJECTS),DECISION=VALUES(DECISION),IS_RETAINED=VALUES(IS_RETAINED)');
         $update = $conn->prepare('UPDATE students SET GRADE=?,STRAND=?,SECTION=?,ENROLLMENT_STATUS=?,STUDENT_STATUS=?,ARCHIVE_REASON=?,IS_ARCHIVED=?,ARCHIVED_AT=?,ARCHIVED_BY=? WHERE STUDENT_ID=?');
         $snapshot = $conn->prepare('INSERT INTO school_year_rollover_students (RUN_ID,STUDENT_ID,BEFORE_STATE,AFTER_STATE,ACADEMIC_STANDING) VALUES (?,?,?,?,?)');
+        $pendingStatusHistory = $conn->prepare('INSERT INTO student_status_history (STUDENT_RECORD_ID,STUDENT_ID,SCHOOL_YEAR,PREVIOUS_STATUS,NEW_STATUS,LEGACY_SOURCE_STATUS,REASON_CATEGORY,EXPLANATION,EFFECTIVE_DATE,INITIATED_BY,APPROVED_BY) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
         foreach ($plan['students'] as $id=>$record) {
             $id = (string)$id; $student=$record['student']; $standing=$record['standing'];
             $before = promotionPlacementState($student); $after = $before;
             $isRetained = $standing['decision'] === 'Retained';
-            $isGraduate = (int) $student['GRADE'] === 12 && !$isRetained;
-            if ($record['placement']) {
+            $isPendingStrand = $standing['decision'] === 'Pending strand selection';
+            $isGraduate = false;
+            if ((int) $student['GRADE'] === 12 && !$isRetained) {
+                $eligibility = studentGraduationEligibility($conn, $id);
+                if ($eligibility['eligible'] && validGraduationApproval($conn, $id, $year, (string)$eligibility['fingerprint'])) {
+                    $isGraduate = true;
+                } else {
+                    $standing['decision'] = 'Graduation pending';
+                    $standing['graduation_blockers'] = $eligibility['blockers'];
+                    $plan['summary']['graduated'] = max(0, (int)$plan['summary']['graduated'] - 1);
+                    $plan['summary']['retained']++;
+                }
+            }
+            if ($isPendingStrand) {
+                // Passing Grade 10 learners continue as Grade 11 students,
+                // but cannot be put in a strand or advisory section until the
+                // learner's choice has been recorded by an administrator.
+                $after['GRADE'] = '11';
+                $after['STRAND'] = '';
+                $after['SECTION'] = '';
+                $after['ENROLLMENT_STATUS'] = 'Enrolled';
+                $after['STUDENT_STATUS'] = 'Pending';
+                $after['ARCHIVE_REASON'] = '';
+                $after['IS_ARCHIVED'] = '0';
+                $after['ARCHIVED_AT'] = null;
+                $after['ARCHIVED_BY'] = null;
+            } elseif ($record['placement']) {
                 foreach ($record['placement'] as $field=>$value) $after[$field]=(string)$value;
                 $after['STUDENT_STATUS'] = 'Active';
             } elseif ($isGraduate) {
@@ -73,6 +140,17 @@ function executePromotionRollover(mysqli $conn, string $year, array $targets, ar
             $decision->bind_param('ssisi',$id,$year,$standing['failed'],$decisionValue,$retainedFlag); $decision->execute();
             if ($after !== $before) {
                 $update->bind_param('isssssisss',$after['GRADE'],$after['STRAND'],$after['SECTION'],$after['ENROLLMENT_STATUS'],$after['STUDENT_STATUS'],$after['ARCHIVE_REASON'],$after['IS_ARCHIVED'],$after['ARCHIVED_AT'],$after['ARCHIVED_BY'],$id); $update->execute();
+            }
+            if ($isPendingStrand) {
+                $recordId = (int) ($student['ID'] ?? 0);
+                $previousStatus = (string) ($student['STUDENT_STATUS'] ?? 'Active');
+                $newStatus = 'Pending';
+                $legacy = '';
+                $category = 'Grade 11 strand selection';
+                $explanation = 'Promoted from Grade 10; Grade 11 strand and section remain unassigned pending the learner\'s choice.';
+                $effectiveDate = date('Y-m-d');
+                $pendingStatusHistory->bind_param('issssssssss', $recordId, $id, $nextYear, $previousStatus, $newStatus, $legacy, $category, $explanation, $effectiveDate, $administrator, $administrator);
+                $pendingStatusHistory->execute();
             }
             $beforeJson=json_encode($before,JSON_THROW_ON_ERROR); $afterJson=json_encode($after,JSON_THROW_ON_ERROR); $academicJson=json_encode($standing,JSON_THROW_ON_ERROR);
             $snapshot->bind_param('issss',$runId,$id,$beforeJson,$afterJson,$academicJson); $snapshot->execute();
@@ -111,6 +189,7 @@ function undoPromotionRun(mysqli $conn, array $run): int
     $stmt->bind_param('i',$run['ID']); $stmt->execute(); $snapshots=$stmt->get_result()->fetch_all(MYSQLI_ASSOC);
     $find=$conn->prepare('SELECT * FROM students WHERE STUDENT_ID=? FOR UPDATE');
     $restore=$conn->prepare('UPDATE students SET GRADE=?,STRAND=?,SECTION=?,ENROLLMENT_STATUS=?,STUDENT_STATUS=?,ARCHIVE_REASON=?,IS_ARCHIVED=?,ARCHIVED_AT=?,ARCHIVED_BY=? WHERE STUDENT_ID=?');
+    $studentIds = [];
     foreach ($snapshots as $snapshot) {
         $id=$snapshot['STUDENT_ID']; $find->bind_param('s',$id); $find->execute(); $student=$find->get_result()->fetch_assoc();
         $expectedAfter=json_decode($snapshot['AFTER_STATE'],true,512,JSON_THROW_ON_ERROR);
@@ -131,6 +210,33 @@ function undoPromotionRun(mysqli $conn, array $run): int
         $archivedAt=$state['ARCHIVED_AT'] ?? null;
         $archivedBy=$state['ARCHIVED_BY'] ?? null;
         $restore->bind_param('isssssisss',$grade,$strand,$section,$enrollment,$studentStatus,$archiveReason,$isArchived,$archivedAt,$archivedBy,$id); $restore->execute();
+        $studentIds[] = $id;
+    }
+    // Retention approval is a source-year rollover decision. Reopening that
+    // school year must reopen the request and remove the generated retained
+    // flag, otherwise teacher rosters continue to show a stale final outcome.
+    if ($studentIds) {
+        $sourceYear = (string)$run['SOURCE_YEAR'];
+        $resetRequests = $conn->prepare("UPDATE student_retention_requests SET STATUS='Reopened', REVIEWED_BY=NULL, REVIEWED_AT=NULL, FAILED_SUBJECTS_SUMMARY='', REVIEW_NOTES='Rollover undone; retention decision reopened for review.' WHERE SCHOOL_YEAR=? AND STUDENT_ID=? AND STATUS='Approved'");
+        $clearFlags = $conn->prepare("DELETE FROM student_promotion_decisions WHERE SCHOOL_YEAR=? AND STUDENT_ID=? AND DECISION='Retained' AND IS_RETAINED=1");
+        foreach ($studentIds as $studentId) {
+            $resetRequests->bind_param('ss', $sourceYear, $studentId); $resetRequests->execute();
+            $clearFlags->bind_param('ss', $sourceYear, $studentId); $clearFlags->execute();
+        }
+    }
+    $honorSections = $conn->prepare('SELECT GRADE,STRAND,PREVIOUS_SECTION_ID,APPLIED_SECTION_ID FROM school_year_rollover_honor_sections WHERE RUN_ID=? ORDER BY GRADE,STRAND');
+    $honorSections->bind_param('i', $run['ID']); $honorSections->execute();
+    $restoreHonor = $conn->prepare('INSERT INTO promotion_honor_sections (GRADE,STRAND,SECTION_ID) VALUES (?,?,?) ON DUPLICATE KEY UPDATE SECTION_ID=VALUES(SECTION_ID)');
+    $removeHonor = $conn->prepare('DELETE FROM promotion_honor_sections WHERE GRADE=? AND STRAND=? AND SECTION_ID=?');
+    foreach ($honorSections->get_result()->fetch_all(MYSQLI_ASSOC) as $honorSnapshot) {
+        $grade = (int) $honorSnapshot['GRADE']; $strand = (string) $honorSnapshot['STRAND'];
+        if ($honorSnapshot['PREVIOUS_SECTION_ID'] === null) {
+            $appliedSectionId = (int) $honorSnapshot['APPLIED_SECTION_ID'];
+            $removeHonor->bind_param('isi', $grade, $strand, $appliedSectionId); $removeHonor->execute();
+        } else {
+            $previousSectionId = (int) $honorSnapshot['PREVIOUS_SECTION_ID'];
+            $restoreHonor->bind_param('isi', $grade, $strand, $previousSectionId); $restoreHonor->execute();
+        }
     }
     $mark=$conn->prepare('UPDATE school_year_rollover_runs SET UNDONE_AT=NOW() WHERE ID=?');
     $mark->bind_param('i',$run['ID']); $mark->execute();

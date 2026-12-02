@@ -5,7 +5,7 @@ if (PHP_SAPI !== 'cli') {
 }
 
 require __DIR__ . '/../config/db_conn.php';
-require __DIR__ . '/../includes/attendance-schema.php';
+require __DIR__ . '/../includes/automatic-absence.php';
 
-ensureAttendanceTimeOutColumn($conn);
-echo 'Automatic absence marking is disabled. Teachers mark absences manually.' . PHP_EOL;
+$result = finalizeAutomaticAbsences($conn);
+echo 'Automatic absence run: ' . $result['created'] . ' learner(s) marked absent for ' . $result['date'] . ' (' . $result['reason'] . ').' . PHP_EOL;

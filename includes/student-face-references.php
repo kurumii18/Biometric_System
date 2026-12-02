@@ -126,7 +126,7 @@ function recognitionStudentReferences(mysqli $conn): array
     $poseFilter = $singleReference ? " AND r.POSE='front'" : '';
     $rows = $conn->query("SELECT s.STUDENT_ID, r.POSE, r.IMAGE_PATH FROM students s
         JOIN student_face_references r ON r.STUDENT_ID=s.ID
-        WHERE COALESCE(s.ENROLLMENT_STATUS,'Enrolled')='Enrolled' $poseFilter ORDER BY s.ID, r.POSE");
+        WHERE COALESCE(s.ENROLLMENT_STATUS,'Enrolled')='Enrolled' AND COALESCE(s.IS_ARCHIVED,0)=0 $poseFilter ORDER BY s.ID, r.POSE");
     $references = [];
     foreach ($rows as $row) {
         $path = recognitionReferencePath($row['IMAGE_PATH']);

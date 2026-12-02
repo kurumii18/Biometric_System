@@ -25,6 +25,12 @@ function ensurePromotionPolicySchema(mysqli $conn): void
         RUN_ID BIGINT UNSIGNED NOT NULL, STUDENT_ID VARCHAR(50) NOT NULL, BEFORE_STATE LONGTEXT NOT NULL, AFTER_STATE LONGTEXT NOT NULL, ACADEMIC_STANDING LONGTEXT NOT NULL,
         PRIMARY KEY (RUN_ID,STUDENT_ID), FOREIGN KEY (RUN_ID) REFERENCES school_year_rollover_runs(ID)
     ) ENGINE=InnoDB");
+    $conn->query("CREATE TABLE IF NOT EXISTS school_year_rollover_honor_sections (
+        RUN_ID BIGINT UNSIGNED NOT NULL, GRADE TINYINT UNSIGNED NOT NULL, STRAND VARCHAR(20) NOT NULL DEFAULT '',
+        PREVIOUS_SECTION_ID INT NULL, APPLIED_SECTION_ID INT NOT NULL,
+        PRIMARY KEY (RUN_ID,GRADE,STRAND), KEY IDX_ROLLOVER_HONOR_APPLIED (APPLIED_SECTION_ID),
+        FOREIGN KEY (RUN_ID) REFERENCES school_year_rollover_runs(ID)
+    ) ENGINE=InnoDB");
     if (!$conn->query("SHOW COLUMNS FROM school_year_rollover_sections LIKE 'RUN_ID'")->num_rows) {
         $conn->query('ALTER TABLE school_year_rollover_sections ADD RUN_ID BIGINT UNSIGNED NULL');
     }

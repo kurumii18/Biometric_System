@@ -7,6 +7,7 @@ require_once "../includes/teacher-profile-schema.php";
 require_once "../includes/teacher-assignment-schema.php";
 require_once "../includes/school-year-schema.php";
 require "../includes/student-promotion-schema.php";
+require "../includes/student-status-schema.php";
 require "../includes/csrf-token.php";
 ensureStudentProfileColumns($conn);
 ensureAttendanceTimeOutColumn($conn);
@@ -14,13 +15,14 @@ ensureTeacherProfileColumns($conn);
 ensureTeacherAssignmentSchema($conn);
 ensureSchoolYearRolloverSchema($conn);
 ensureStudentPromotionSchema($conn);
+ensureStudentStatusManagementSchema($conn);
 require "components.php";
 
 $teacherId = (int) ($_SESSION["teacher-id"] ?? 0);
 $assignments = teacherAdvisoryAssignments($conn, $teacherId);
 if (!$assignments) {
     teacherHead('Students'); teacherShell('Students');
-    echo '<div class="mb-6 flex flex-wrap justify-between gap-3"><h2 class="text-2xl font-black">Assigned classes</h2><a href="grading.php" class="btn btn-secondary">Grading</a></div><section class="card p-5"><p class="font-bold">No advisory section assigned for this school year.</p><p class="mt-2 text-sm text-slate-500">Ask the administrator to assign your advisory section for the active school year.</p></section>';
+    echo '<div class="mb-6 flex flex-wrap justify-between gap-3"><h2 class="text-2xl font-black">Assigned classes</h2></div><section class="card p-5"><p class="font-bold">No advisory section assigned for this school year.</p><p class="mt-2 text-sm text-slate-500">Ask the administrator to assign your advisory section for the active school year.</p></section>';
     teacherFoot(); exit;
 }
 
@@ -91,28 +93,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'reten
         $studentId = trim((string) ($_POST['student_id'] ?? ''));
         $requestAction = (string) ($_POST['request_action'] ?? '');
         $retentionReason = trim((string) ($_POST['retention_reason'] ?? ''));
-        if (!in_array($requestAction, ['submit', 'withdraw'], true)) {
+        if (!in_array($requestAction, ['submit', 'undo'], true)) {
             throw new RuntimeException('Choose a valid retention request action.');
         }
         $owned = $conn->prepare("SELECT s.STUDENT_ID FROM students s
             JOIN current_teacher_advisory_assignments ta
               ON ta.GRADE=s.GRADE AND ta.SECTION=s.SECTION AND ta.STRAND=s.STRAND
             WHERE s.STUDENT_ID=? AND ta.TEACHER_ID=? AND s.ENROLLMENT_STATUS='Enrolled'
-              AND COALESCE(s.IS_ARCHIVED,0)=0 AND s.GRADE BETWEEN 7 AND 10 LIMIT 1");
+              AND COALESCE(s.IS_ARCHIVED,0)=0 AND s.GRADE BETWEEN 7 AND 12 LIMIT 1");
         $owned->bind_param('si', $studentId, $teacherId);
         $owned->execute();
         if (!$owned->get_result()->fetch_assoc()) {
-            throw new RuntimeException('You may only change retention for an enrolled Grade 7–10 student in your advisory class.');
+            throw new RuntimeException('You may only change retention for an enrolled Grade 7–12 student in your advisory class.');
         }
         if ($requestAction === 'submit') {
             if ($retentionReason === '' || mb_strlen($retentionReason) > 255) {
                 throw new RuntimeException('Enter a retention reason of up to 255 characters.');
             }
-            submitStudentRetentionRequest($conn, $studentId, $schoolYear, $teacherId, $retentionReason);
+            submitStudentRetentionRequest($conn, $studentId, $schoolYear, $teacherId, $retentionReason, 'Advisory retention request');
             $_SESSION['toast'] = ['message' => 'Retention request sent to the administrator for review.', 'type' => 'success'];
         } else {
             withdrawStudentRetentionRequest($conn, $studentId, $schoolYear, $teacherId);
-            $_SESSION['toast'] = ['message' => 'Pending retention request withdrawn.', 'type' => 'success'];
+            $_SESSION['toast'] = ['message' => 'Pending retention request undone.', 'type' => 'success'];
         }
     } catch (RuntimeException $error) {
         $_SESSION['toast'] = ['message'=>$error->getMessage(), 'type'=>'error'];
@@ -124,7 +126,7 @@ $retentionRequests = studentRetentionRequestsByStudent($conn, $schoolYear);
 
 $today = date("Y-m-d");
 $stmt = $conn->prepare(
-    "SELECT s.*, (SELECT COUNT(*) FROM attendance a WHERE TRIM(a.STUDENT_ID) = TRIM(s.STUDENT_ID) AND DATE(a.TIME_IN) = ?) attended_today, (SELECT a.ATTENDANCE_REMARK FROM attendance a WHERE TRIM(a.STUDENT_ID) = TRIM(s.STUDENT_ID) AND DATE(a.TIME_IN) = ? ORDER BY a.ID DESC LIMIT 1) attendance_remark FROM students s WHERE s.SECTION = ? AND s.GRADE = ? AND s.STRAND=? AND s.ENROLLMENT_STATUS='Enrolled' ORDER BY s.LAST_NAME, s.FIRST_NAME, s.STUDENT_NAME",
+        "SELECT s.*, (SELECT COUNT(*) FROM attendance a WHERE TRIM(a.STUDENT_ID) = TRIM(s.STUDENT_ID) AND DATE(a.TIME_IN) = ?) attended_today, (SELECT a.ATTENDANCE_REMARK FROM attendance a WHERE TRIM(a.STUDENT_ID) = TRIM(s.STUDENT_ID) AND DATE(a.TIME_IN) = ? ORDER BY a.ID DESC LIMIT 1) attendance_remark FROM students s WHERE s.SECTION = ? AND s.GRADE = ? AND s.STRAND=? AND s.ENROLLMENT_STATUS='Enrolled' AND COALESCE(s.IS_ARCHIVED,0)=0 AND COALESCE(s.STUDENT_STATUS,'Active')<>'Archived' ORDER BY s.LAST_NAME, s.FIRST_NAME, s.STUDENT_NAME",
 );
 $stmt->bind_param("sssis", $today, $today, $section, $grade, $assignedStrand);
 $stmt->execute();
@@ -164,7 +166,7 @@ teacherShell("Students");
         <p class="mt-1 text-sm font-semibold text-slate-500 dark:text-slate-400">Choose an assigned grade and section
             to review the roster and attendance.</p>
     </div>
-    <div class="flex flex-wrap gap-2"><a href="grading.php" class="btn btn-primary bg-blue-600">Grading</a><a href="home.php" class="btn btn-secondary shrink-0">Attendance logs</a></div>
+    <div class="flex flex-wrap gap-2"><a href="home.php" class="btn btn-secondary shrink-0">Attendance logs</a></div>
 </div>
 
 <section class="w-full overflow-hidden rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
@@ -263,17 +265,18 @@ teacherShell("Students");
             student records.</p>
     </div>
     <?php else: ?>
-    <div class="w-full overflow-x-auto">
-        <table class="w-full text-left border-collapse text-sm">
+    <div class="w-full overflow-hidden">
+        <table class="w-full table-fixed text-left border-collapse text-sm">
             <thead class="bg-slate-50 text-xs uppercase tracking-wider text-slate-500 dark:bg-slate-900/60 dark:text-slate-400">
                 <tr>
-                    <th class="px-5 py-4">Student</th>
-                    <th class="px-5 py-4">LRN</th>
-                    <th class="px-5 py-4">Grade</th>
-                    <th class="px-5 py-4">Section</th>
-                    <th class="px-5 py-4">Retention</th>
-                    <th class="px-5 py-4">Today</th>
-                    <th class="px-5 py-4 text-right">Action</th>
+                    <th class="w-10 px-1 py-4 text-center">#</th>
+                    <th class="w-[25%] px-3 py-4 lg:px-5">Student</th>
+                    <th class="w-[11%] whitespace-nowrap px-3 py-4 lg:px-5">LRN</th>
+                    <th class="w-[8%] whitespace-nowrap px-3 py-4 lg:px-5">Grade</th>
+                    <th class="w-[10%] whitespace-nowrap px-3 py-4 lg:px-5">Section</th>
+                    <th class="w-[18%] px-3 py-4 lg:px-5">Retention</th>
+                    <th class="w-[14%] whitespace-nowrap px-3 py-4 lg:px-5">Today</th>
+                    <th class="w-[14%] whitespace-nowrap px-3 py-4 text-right lg:px-5">Action</th>
                 </tr>
             </thead>
             <tbody id="student-rows" data-page-size="15" class="divide-y divide-slate-100 dark:divide-slate-800"
@@ -281,48 +284,44 @@ teacherShell("Students");
                 <?php foreach ($students as $student):
                     $displayName = $displayStudentName($student); ?>
                 <tr data-roster-student-id="<?= (int) $student['ID'] ?>" class="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                    <td class="px-5 py-4">
+                    <td class="student-index whitespace-nowrap px-1 py-4 text-center text-xs font-semibold text-slate-400"></td>
+                    <td class="px-3 py-4 lg:px-5">
                         <div class="flex items-center gap-3"><img src="../<?= htmlspecialchars(
               $student["IMAGE_PATH"],
           ) ?>" alt="" class="h-10 w-10 rounded-full object-cover ring-1 ring-slate-200 dark:ring-slate-700"><span class="font-bold text-slate-900 dark:text-white"><?= htmlspecialchars(
     $displayName,
 ) ?></span></div>
                     </td>
-                    <td class="px-5 py-4 text-slate-600 dark:text-slate-400"><?= htmlspecialchars(
+                    <td class="px-3 py-4 text-slate-600 dark:text-slate-400 lg:px-5"><?= htmlspecialchars(
               $student["STUDENT_ID"],
           ) ?></td>
-                    <td class="px-5 py-4"><span
-                            class="rounded-full bg-violet-50 px-3 py-1 text-xs font-bold text-violet-700 dark:bg-violet-500/10 dark:text-violet-300">Grade <?= htmlspecialchars(
+                    <td class="whitespace-nowrap px-3 py-4 lg:px-5"><span
+                            class="whitespace-nowrap rounded-full bg-violet-50 px-3 py-1 text-xs font-bold text-violet-700 dark:bg-violet-500/10 dark:text-violet-300">Grade <?= htmlspecialchars(
               $student["GRADE"] ?? "—",
           ) ?></span></td>
-                    <td class="px-5 py-4"><span class="rounded-full bg-blue-50 px-3 py-1 text-xs font-bold text-blue-700 dark:bg-blue-500/10 dark:text-blue-300"><?= htmlspecialchars(
+                    <td class="whitespace-nowrap px-3 py-4 lg:px-5"><span class="whitespace-nowrap rounded-full bg-blue-50 px-3 py-1 text-xs font-bold text-blue-700 dark:bg-blue-500/10 dark:text-blue-300"><?= htmlspecialchars(
               $student["SECTION"],
           ) ?></span></td>
-                    <td class="px-5 py-4">
-                        <?php $canRetain = (int) $student['GRADE'] >= 7 && (int) $student['GRADE'] <= 10; $requestStatus = $retentionRequests[trim((string) $student['STUDENT_ID'])] ?? ''; ?>
+                    <td class="px-3 py-4">
+                    <?php $canRetain = (int) $student['GRADE'] >= 7 && (int) $student['GRADE'] <= 12; $requestStatus = $retentionRequests[trim((string) $student['STUDENT_ID'])] ?? ''; ?>
                         <?php if ($canRetain): ?>
                             <?php if ($requestStatus === 'Approved'): ?>
-                            <span class="rounded-full bg-emerald-500/10 px-3 py-1 text-xs font-bold text-emerald-700 dark:text-emerald-300">Approved · Retained</span>
+                            <span class="whitespace-nowrap rounded-full bg-emerald-500/10 px-3 py-1 text-xs font-bold text-emerald-700 dark:text-emerald-300">Approved · Retained</span>
                             <?php elseif ($requestStatus === 'Pending'): ?>
-                            <form method="post" class="inline">
+                            <form method="post" class="inline-flex whitespace-nowrap">
                                 <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_token']) ?>">
                                 <input type="hidden" name="action" value="retention_request">
                                 <input type="hidden" name="student_id" value="<?= htmlspecialchars($student['STUDENT_ID']) ?>">
-                                <input type="hidden" name="request_action" value="withdraw">
-                                <button type="submit" class="rounded-full bg-amber-500/10 px-3 py-1 text-xs font-bold text-amber-700 dark:text-amber-300">Pending · Withdraw</button>
+                                <input type="hidden" name="request_action" value="undo">
+                                <button type="submit" class="whitespace-nowrap rounded-full bg-amber-500/10 px-3 py-1 text-xs font-bold text-amber-700 dark:text-amber-300">Pending - Undo</button>
                             </form>
                             <?php else: ?>
-                            <form method="post" class="inline">
-                                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_token']) ?>">
-                                <input type="hidden" name="action" value="retention_request">
-                                <input type="hidden" name="student_id" value="<?= htmlspecialchars($student['STUDENT_ID']) ?>">
-                                <input type="hidden" name="request_action" value="submit">
-                                <input name="retention_reason" required maxlength="255" placeholder="Reason for retention"
-                                    class="mr-1 h-8 w-44 rounded-lg border border-slate-300 px-2 text-xs dark:border-slate-700 dark:bg-slate-900">
-                                <button type="submit" class="rounded-full bg-slate-100 px-3 py-1 text-xs font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">Request retention</button>
-                            </form>
+                            <button type="button" data-retention-open
+                                data-student-id="<?= htmlspecialchars($student['STUDENT_ID'], ENT_QUOTES) ?>"
+                                data-student-name="<?= htmlspecialchars($displayName, ENT_QUOTES) ?>"
+                                class="whitespace-nowrap rounded-full bg-slate-100 px-3 py-1 text-xs font-bold text-slate-600 transition hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700">Request retention</button>
                             <?php endif; ?>
-                        <?php else: ?><span class="text-xs text-slate-400">Grade 7–10 only</span><?php endif; ?>
+                        <?php else: ?><span class="text-xs text-slate-400">Not eligible</span><?php endif; ?>
                     </td>
                     <?php
           $todayRemark = $student["attendance_remark"] ?? "";
@@ -338,10 +337,10 @@ teacherShell("Students");
                       ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300"
                       : "bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300");
           ?>
-                    <td class="px-5 py-4"><span
-                            class="rounded-full px-3 py-1 text-xs font-bold <?= $todayClass ?>"><?= $todayLabel ?></span></td>
-                    <td class="px-5 py-4 text-right"><a
-                            class="inline-flex h-8 items-center justify-center rounded-lg border border-blue-500/20 bg-blue-500/10 px-3 text-xs font-semibold text-blue-600 transition hover:bg-blue-500/20 align-middle dark:text-blue-300"
+                    <td class="whitespace-nowrap px-3 py-4 lg:px-5"><span
+                            class="whitespace-nowrap rounded-full px-3 py-1 text-xs font-bold <?= $todayClass ?>"><?= $todayLabel ?></span></td>
+                    <td class="whitespace-nowrap px-3 py-4 text-right lg:px-5"><a
+                            class="inline-flex h-8 whitespace-nowrap items-center justify-center rounded-lg border border-blue-500/20 bg-blue-500/10 px-3 text-xs font-semibold text-blue-600 transition hover:bg-blue-500/20 align-middle dark:text-blue-300"
                             href="student-profile.php?id=<?= $student[
     "ID"
 ] ?>&grade=<?= $grade ?>&section=<?= urlencode(
@@ -354,6 +353,18 @@ teacherShell("Students");
     </div>
     <?php endif; ?>
 </section>
+<div id="retention-request-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-950/60 p-5" role="dialog" aria-modal="true" aria-labelledby="retention-request-title" aria-describedby="retention-request-copy">
+    <form method="post" class="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl dark:bg-slate-900">
+        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_token']) ?>">
+        <input type="hidden" name="action" value="retention_request">
+        <input type="hidden" name="request_action" value="submit">
+        <input type="hidden" name="student_id" id="retention-request-student-id">
+        <div class="flex items-start justify-between gap-4"><div><h2 id="retention-request-title" class="text-xl font-black text-slate-900 dark:text-white">Request retention</h2><p id="retention-request-copy" class="mt-1 text-sm text-slate-500 dark:text-slate-400">Send a documented retention request to the administrator for review.</p></div><button type="button" data-retention-close class="rounded-lg p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-800 dark:hover:bg-slate-800" aria-label="Close">×</button></div>
+        <p id="retention-request-student-name" class="mt-5 rounded-xl bg-slate-50 px-4 py-3 text-sm font-bold text-slate-800 dark:bg-slate-800 dark:text-slate-100"></p>
+        <label class="mt-5 block text-sm font-bold text-slate-700 dark:text-slate-200">Reason for retention<textarea id="retention-request-reason" name="retention_reason" required maxlength="255" rows="4" placeholder="State the school-approved reason for recommending retention." class="mt-2 block w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-normal dark:border-slate-700 dark:bg-slate-950"></textarea><span class="mt-1 block text-xs font-normal text-slate-500">Required. Maximum 255 characters.</span></label>
+        <div class="mt-6 flex flex-wrap justify-end gap-3"><button type="button" data-retention-close class="btn btn-secondary">Cancel</button><button class="btn btn-primary">Send request</button></div>
+    </form>
+</div>
 </div>
 
 <script src="../js/capsule-control.js?v=3"></script>
@@ -367,6 +378,26 @@ teacherShell("Students");
             studentSearch.dispatchEvent(new Event('input'));
         };
     }
+
+    const retentionModal = document.getElementById('retention-request-modal');
+    const retentionStudentId = document.getElementById('retention-request-student-id');
+    const retentionStudentName = document.getElementById('retention-request-student-name');
+    const retentionReason = document.getElementById('retention-request-reason');
+    let retentionTrigger = null;
+    const closeRetentionModal = () => {
+        retentionModal?.classList.add('hidden'); retentionModal?.classList.remove('flex');
+        retentionTrigger?.focus();
+    };
+    document.querySelectorAll('[data-retention-open]').forEach(button => button.addEventListener('click', () => {
+        retentionTrigger = button;
+        retentionStudentId.value = button.dataset.studentId || '';
+        retentionStudentName.textContent = button.dataset.studentName || 'Selected student';
+        retentionReason.value = '';
+        retentionModal.classList.remove('hidden'); retentionModal.classList.add('flex'); retentionReason.focus();
+    }));
+    retentionModal?.querySelectorAll('[data-retention-close]').forEach(button => button.addEventListener('click', closeRetentionModal));
+    retentionModal?.addEventListener('click', event => { if (event.target === retentionModal) closeRetentionModal(); });
+    document.addEventListener('keydown', event => { if (event.key === 'Escape' && retentionModal && !retentionModal.classList.contains('hidden')) closeRetentionModal(); });
 
     // Filter the section cards in place so switching grades never reloads the
     // page or loses the roster the teacher is currently reviewing.

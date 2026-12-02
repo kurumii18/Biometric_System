@@ -1,7 +1,11 @@
 <?php
+require_once __DIR__ . '/shs-term-schema.php';
+require_once __DIR__ . '/jhs-term-schema.php';
 /** Stores teacher-recorded subject results and the decision made at rollover. */
 function ensureStudentPromotionSchema(mysqli $conn): void
 {
+    ensureShsTermSchema($conn);
+    ensureJhsTermSchema($conn);
     $conn->query("CREATE TABLE IF NOT EXISTS student_subject_results (STUDENT_ID VARCHAR(50) NOT NULL, SCHOOL_YEAR VARCHAR(20) NOT NULL, SUBJECT VARCHAR(80) NOT NULL, RESULT VARCHAR(10) NOT NULL, TEACHER_ID INT NOT NULL, GRADE TINYINT UNSIGNED NOT NULL, STRAND VARCHAR(20) NOT NULL DEFAULT '', SECTION VARCHAR(80) NOT NULL, UPDATED_AT TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, PRIMARY KEY (STUDENT_ID,SCHOOL_YEAR,SUBJECT))");
     $conn->query("CREATE TABLE IF NOT EXISTS student_promotion_decisions (STUDENT_ID VARCHAR(50) NOT NULL, SCHOOL_YEAR VARCHAR(20) NOT NULL, FAILED_SUBJECTS TINYINT UNSIGNED NOT NULL DEFAULT 0, DECISION VARCHAR(40) NOT NULL, IS_RETAINED TINYINT(1) NOT NULL DEFAULT 0, UPDATED_AT TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, PRIMARY KEY (STUDENT_ID,SCHOOL_YEAR))");
     $conn->query("CREATE TABLE IF NOT EXISTS student_retention_requests (STUDENT_ID VARCHAR(50) NOT NULL, SCHOOL_YEAR VARCHAR(20) NOT NULL, REQUESTED_BY INT NOT NULL, REQUEST_REASON VARCHAR(255) NOT NULL DEFAULT '', STATUS VARCHAR(20) NOT NULL DEFAULT 'Pending', REQUESTED_AT TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, REVIEWED_BY VARCHAR(100) NULL DEFAULT NULL, REVIEWED_AT DATETIME NULL DEFAULT NULL, PRIMARY KEY (STUDENT_ID,SCHOOL_YEAR), KEY IDX_RETENTION_REQUEST_STATUS (SCHOOL_YEAR,STATUS))");
@@ -38,7 +42,7 @@ function ensureStudentPromotionSchema(mysqli $conn): void
 /** Retention requests submitted by advisory teachers for the active school year. */
 function studentRetentionRequestsByStudent(mysqli $conn, string $schoolYear): array
 {
-    $stmt = $conn->prepare('SELECT STUDENT_ID,STATUS FROM student_retention_requests WHERE SCHOOL_YEAR=?');
+    $stmt = $conn->prepare('SELECT STUDENT_ID,STATUS FROM student_retention_requests WHERE SCHOOL_YEAR=? AND REQUESTED_BY>0');
     $stmt->bind_param('s', $schoolYear);
     $stmt->execute();
     $requests = [];
@@ -48,13 +52,13 @@ function studentRetentionRequestsByStudent(mysqli $conn, string $schoolYear): ar
     return $requests;
 }
 
-function submitStudentRetentionRequest(mysqli $conn, string $studentId, string $schoolYear, int $teacherId, string $reason): void
+function submitStudentRetentionRequest(mysqli $conn, string $studentId, string $schoolYear, int $teacherId, string $reason, string $reasonCategory = 'Advisory retention request'): void
 {
     $status = 'Pending';
-    $stmt = $conn->prepare("INSERT INTO student_retention_requests (STUDENT_ID,SCHOOL_YEAR,REQUESTED_BY,REQUEST_REASON,STATUS,REQUESTED_AT,REVIEWED_BY,REVIEWED_AT)
-        VALUES (?,?,?,?,?,NOW(),NULL,NULL)
-        ON DUPLICATE KEY UPDATE REQUESTED_BY=VALUES(REQUESTED_BY),REQUEST_REASON=VALUES(REQUEST_REASON),STATUS='Pending',REQUESTED_AT=NOW(),REVIEWED_BY=NULL,REVIEWED_AT=NULL");
-    $stmt->bind_param('ssiss', $studentId, $schoolYear, $teacherId, $reason, $status);
+    $stmt = $conn->prepare("INSERT INTO student_retention_requests (STUDENT_ID,SCHOOL_YEAR,REQUESTED_BY,REQUEST_REASON,REASON_CATEGORY,STATUS,REQUESTED_AT,REVIEWED_BY,REVIEWED_AT,FAILED_SUBJECTS_SUMMARY,REVIEW_NOTES)
+        VALUES (?,?,?,?,?,?,NOW(),NULL,NULL,'','')
+        ON DUPLICATE KEY UPDATE REQUESTED_BY=VALUES(REQUESTED_BY),REQUEST_REASON=VALUES(REQUEST_REASON),REASON_CATEGORY=VALUES(REASON_CATEGORY),STATUS='Pending',REQUESTED_AT=NOW(),REVIEWED_BY=NULL,REVIEWED_AT=NULL,FAILED_SUBJECTS_SUMMARY='',REVIEW_NOTES=''");
+    $stmt->bind_param('ssisss', $studentId, $schoolYear, $teacherId, $reason, $reasonCategory, $status);
     $stmt->execute();
 }
 
@@ -64,6 +68,12 @@ function withdrawStudentRetentionRequest(mysqli $conn, string $studentId, string
         WHERE STUDENT_ID=? AND SCHOOL_YEAR=? AND REQUESTED_BY=? AND STATUS='Pending'");
     $stmt->bind_param('ssi', $studentId, $schoolYear, $teacherId);
     $stmt->execute();
+}
+
+/** Legacy compatibility stub. Retention is now requested by a teacher with a reason. */
+function syncAutomaticAcademicRetentionRequest(mysqli $conn, string $studentId, string $schoolYear): array
+{
+    return ['queued' => false, 'failed_subjects' => 0, 'summary' => ''];
 }
 
 /** Active-year teacher/admin retention decisions, keyed by LRN. */
@@ -79,15 +89,16 @@ function studentRetentionFlags(mysqli $conn, string $schoolYear): array
 }
 
 /** Persist or clear the explicit current-school-year retention override. */
-function setStudentRetentionFlag(mysqli $conn, string $studentId, string $schoolYear, bool $retained): void
+function setStudentRetentionFlag(mysqli $conn, string $studentId, string $schoolYear, bool $retained, ?string $reviewedBy = null): void
 {
     if ($retained) {
         $failed = 0;
         $decision = 'Retained';
-        $stmt = $conn->prepare("INSERT INTO student_promotion_decisions (STUDENT_ID,SCHOOL_YEAR,FAILED_SUBJECTS,DECISION,IS_RETAINED)
-            VALUES (?,?,?,?,1)
-            ON DUPLICATE KEY UPDATE DECISION='Retained',IS_RETAINED=1");
-        $stmt->bind_param('ssis', $studentId, $schoolYear, $failed, $decision);
+        $reviewedAt = $reviewedBy === null ? null : date('Y-m-d H:i:s');
+        $stmt = $conn->prepare("INSERT INTO student_promotion_decisions (STUDENT_ID,SCHOOL_YEAR,FAILED_SUBJECTS,DECISION,IS_RETAINED,REVIEWED_BY,REVIEWED_AT)
+            VALUES (?,?,?,?,1,?,?)
+            ON DUPLICATE KEY UPDATE DECISION='Retained',IS_RETAINED=1,REVIEWED_BY=VALUES(REVIEWED_BY),REVIEWED_AT=VALUES(REVIEWED_AT)");
+        $stmt->bind_param('ssisss', $studentId, $schoolYear, $failed, $decision, $reviewedBy, $reviewedAt);
         $stmt->execute();
         return;
     }
@@ -131,8 +142,8 @@ function studentResultRemark(?float $finalGrade): string
 
 function studentPromotionDecision(int $failedSubjects): string
 {
-    // Retention is an explicit administrative override. A failing final grade
-    // creates a remedial obligation but does not silently keep a student back.
+    // A failing final grade creates a remedial obligation. Retention remains
+    // a separately documented and authorized school decision.
     if ($failedSubjects >= 1) return 'Summer Class / Remedial';
     return 'Promoted';
 }

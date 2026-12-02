@@ -1,5 +1,5 @@
 <?php
-/** Independent advisory ownership and subject coverage diagnostics; never infer grades. */
+/** Advisory ownership diagnostics; subject-teaching coverage is not used. */
 function teacherAssignmentDiagnostics(array $teachers, array $advisories, array $subjects, array $sections, array $students, array $required): array
 {
     $active = []; $catalog = []; $byTeacher = []; $bySection = []; $issues = []; $coverage = [];
@@ -13,7 +13,7 @@ function teacherAssignmentDiagnostics(array $teachers, array $advisories, array 
     }
     foreach ($active as $id=>$teacher) {
         $owned=$byTeacher[$id] ?? [];
-        if (!$owned) $issues[]=['student'=>'','name'=>$teacher['TEACHER_NAME'],'reason'=>'Missing advisory assignment for the active school year. Subject teaching assignments do not establish advisory ownership.'];
+        if (!$owned) $issues[]=['student'=>'','name'=>$teacher['TEACHER_NAME'],'reason'=>'Missing advisory assignment for the active school year.'];
         elseif (count($owned)!==1 || !isset($catalog[$owned[0]])) $issues[]=['student'=>'','name'=>$teacher['TEACHER_NAME'],'reason'=>'Advisory ownership needs review: choose exactly one active section for this teacher and school year.'];
     }
     foreach ($catalog as $id=>$section) {
@@ -21,18 +21,6 @@ function teacherAssignmentDiagnostics(array $teachers, array $advisories, array 
         if ($count!==1) $issues[]=['student'=>'','name'=>'Grade '.$section['GRADE'].' '.$section['STRAND'].' / '.$section['SECTION'],
             'reason'=>$count ? 'Advisory conflict: several active advisers own this section.' : 'Missing advisory assignment: this section has no active adviser for this school year.'];
     }
-    foreach ($subjects as $assignment) if (isset($active[(int)$assignment['TEACHER_ID']])) {
-        $coverage[$assignment['GRADE'].'|'.$assignment['STRAND'].'|'.$assignment['SECTION'].'|'.strtolower(trim($assignment['SUBJECT']))]=true;
-    }
-    $classes=[]; $missing=[];
-    foreach ($students as $student) if ($student['ENROLLMENT_STATUS']==='Enrolled' && empty($student['IS_ARCHIVED'])) {
-        $classes[$student['GRADE'].'|'.$student['STRAND'].'|'.$student['SECTION']]=$student;
-    }
-    foreach ($classes as $key=>$student) foreach ($required as $subject) {
-        if ((int)$subject['GRADE']!==(int)$student['GRADE'] || $subject['STRAND']!==$student['STRAND']) continue;
-        if (!isset($coverage[$key.'|'.strtolower(trim($subject['SUBJECT']))])) $missing[]=[
-            'grade'=>$student['GRADE'],'strand'=>$student['STRAND'],'section'=>$student['SECTION'],'subject'=>$subject['SUBJECT']];
-    }
     return ['active_teachers'=>count($active),'assigned_teachers'=>count($byTeacher),'active_sections'=>count($catalog),
-        'advisory_reviews'=>$issues,'missing_subject_assignments'=>$missing];
+        'advisory_reviews'=>$issues,'missing_subject_assignments'=>[]];
 }

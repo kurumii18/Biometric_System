@@ -2,6 +2,7 @@
 require 'page-guard.php';
 require_once '../config/db_conn.php';
 require_once '../includes/promotion-runner.php';
+ensurePromotionPolicySchema($conn);
 function undoRolloverRedirect(string $message,string $type='error'): void {
     $_SESSION['toast']=['message'=>$message,'type'=>$type]; header('Location: school-year-rollover.php'); exit;
 }
@@ -39,4 +40,4 @@ try {
     $conn->commit();
 } catch (Throwable $exception) { $conn->rollback(); undoRolloverRedirect($exception instanceof mysqli_sql_exception ? 'Undo failed. No student records were changed.' : $exception->getMessage()); }
 $sectionCleanup=$cleanup['deleted']+$cleanup['deactivated'];
-undoRolloverRedirect("Rollover undone. $count student placements restored. $sectionCleanup auto-created section".($sectionCleanup===1?' was':'s were')." cleaned up; active school year is $target.",'success');
+undoRolloverRedirect("School year restored. $count student placements restored. $sectionCleanup auto-created section".($sectionCleanup===1?' was':'s were')." cleaned up; active school year is $target.",'success');

@@ -70,7 +70,7 @@ adminHead($isArchivedView ? 'Archived teachers' : 'Teachers');
 adminSidebar(
     'teachers',
     $isArchivedView ? 'Archived teachers' : 'Teachers',
-    $isArchivedView ? 'Archived teacher accounts and access records.' : 'Manage teacher access and grade-section assignments.',
+    $isArchivedView ? 'Archived teacher accounts and access records.' : 'Manage teacher access and advisory grade-and-section assignments.',
 );
 ?>
 <div class="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -98,7 +98,7 @@ adminSidebar(
                     <th class="px-5 py-4 text-center">#</th>
                     <th class="px-5 py-4">Teacher</th>
                     <th class="px-5 py-4">Username</th>
-                    <?php if (!$isArchivedView): ?><th class="px-5 py-4">Assigned grades and sections</th><?php endif; ?>
+                    <?php if (!$isArchivedView): ?><th class="px-5 py-4">Advisory grade and section</th><?php endif; ?>
                     <th class="px-5 py-4"><?= $isArchivedView ? 'Archived' : 'Created' ?></th>
                     <?php if ($isArchivedView): ?>
                     <th class="px-5 py-4">Status</th>
@@ -111,7 +111,9 @@ adminSidebar(
                 <?php if ($teachers && $teachers->num_rows): ?>
                 <?php while ($teacher = $teachers->fetch_assoc()): ?>
                 <?php
-                    $assignments = $isArchivedView ? [] : teacherAssignments($conn, (int) $teacher['TEACHER_ID']);
+                    // Advisory placement is the only active teacher assignment shown here.
+                    // Legacy subject assignments remain stored for history, but are not roster assignments.
+                    $assignments = [];
                     $advisory = $isArchivedView ? [] : teacherAdvisoryAssignments($conn, (int) $teacher['TEACHER_ID']);
                     $dateValue = $isArchivedView ? ($teacher['ARCHIVED_AT'] ?? '') : ($teacher['CREATED_AT'] ?? '');
                 ?>

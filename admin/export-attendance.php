@@ -26,11 +26,11 @@ if (!in_array((string) $grade, ["all", "7", "8", "9", "10", "11", "12"], true)) 
     $grade = "all";
 }
 
-$recordedSection = "COALESCE(NULLIF(a.SECTION_SNAPSHOT,''), s.SECTION)";
-$recordedGrade = "COALESCE(a.GRADE_SNAPSHOT, s.GRADE)";
+$currentSection = 's.SECTION';
+$currentGrade = 's.GRADE';
 $attendanceHeaders = ["LRN", "Student Name", "Grade", "Section", "Date", "Time In", "Time Out", "Status", "Reason / Comment"];
 
-/** Build one titled worksheet per recorded section, preserving snapshot placement. */
+/** Build one titled worksheet per current section so promoted learners export with their current placement. */
 function attendanceSectionSheets(array $headers, array $rows, string $dateLabel): array
 {
     $bySection = [];
@@ -54,24 +54,24 @@ function attendanceSectionSheets(array $headers, array $rows, string $dateLabel)
     return $sheets;
 }
 
-/* Date-range mode: export the recorded attendance rows within the range,
- * snapshot-first so historical placement is preserved. */
+/* Date-range mode: export attendance rows using the learner's current
+ * grade and section after rollover. */
 if ($dateFrom !== $dateTo) {
     $stmt = $conn->prepare(
         "SELECT a.ID ATTENDANCE_ID, s.STUDENT_ID,
                 COALESCE(NULLIF(s.STUDENT_NAME,''), CONCAT_WS(' ', s.FIRST_NAME, s.MIDDLE_NAME, s.LAST_NAME)) STUDENT_NAME,
-                {$recordedGrade} GRADE,
-                {$recordedSection} SECTION,
+                {$currentGrade} GRADE,
+                {$currentSection} SECTION,
                 DATE(a.TIME_IN) ATTENDANCE_DATE,
                 a.TIME_IN, a.LUNCH_OUT, a.AFTERNOON_TIME_IN, a.TIME_OUT,
                 a.ATTENDANCE_REMARK, a.ATTENDANCE_NOTE
            FROM attendance a
            LEFT JOIN students s ON TRIM(s.STUDENT_ID)=TRIM(a.STUDENT_ID)
           WHERE DATE(a.TIME_IN) BETWEEN ? AND ?
-            AND (?='all' OR {$recordedGrade}=?)
-            AND (?='all' OR {$recordedSection}=?)
+            AND (?='all' OR {$currentGrade}=?)
+            AND (?='all' OR {$currentSection}=?)
             AND (?='' OR s.STUDENT_ID=?)
-          ORDER BY DATE(a.TIME_IN), {$recordedSection}, s.LAST_NAME, s.FIRST_NAME, s.STUDENT_NAME",
+          ORDER BY DATE(a.TIME_IN), {$currentSection}, s.LAST_NAME, s.FIRST_NAME, s.STUDENT_NAME",
     );
     $stmt->bind_param("ssssssss", $dateFrom, $dateTo, $grade, $grade, $section, $section, $studentId, $studentId);
     $stmt->execute();
@@ -109,21 +109,14 @@ if ($dateFrom !== $dateTo) {
 
 /*
  * Single-day mode: export the section roster, not just rows that already have
- * attendance. The recorded section/grade (snapshot) is preferred so historical
- * records stay with the class they were taken in; current placement is fallback.
+ * attendance. Grade and section deliberately come from the learner's current
+ * placement, so a promoted learner exports under the new grade after rollover.
  */
-$exportDateYear = (int) substr($date, 0, 4);
-$exportDateMonth = (int) substr($date, 5, 2);
-$exportSchoolYear = $exportDateMonth >= 6
-    ? $exportDateYear . '-' . ($exportDateYear + 1)
-    : ($exportDateYear - 1) . '-' . $exportDateYear;
-$historicalGrade = "COALESCE(a.GRADE_SNAPSHOT, h.GRADE, s.GRADE)";
-$historicalSection = "COALESCE(NULLIF(a.SECTION_SNAPSHOT,''), NULLIF(h.SECTION,''), s.SECTION)";
 $stmt = $conn->prepare(
     "SELECT a.ID ATTENDANCE_ID, s.STUDENT_ID,
             COALESCE(NULLIF(s.STUDENT_NAME,''), CONCAT_WS(' ', s.FIRST_NAME, s.MIDDLE_NAME, s.LAST_NAME)) STUDENT_NAME,
-            {$historicalGrade} GRADE,
-            {$historicalSection} SECTION,
+            {$currentGrade} GRADE,
+            {$currentSection} SECTION,
             a.TIME_IN, a.TIME_OUT, a.ATTENDANCE_REMARK, a.ATTENDANCE_NOTE
        FROM students s
        LEFT JOIN attendance a ON a.ID = (
@@ -132,17 +125,15 @@ $stmt = $conn->prepare(
             ORDER BY a2.TIME_IN DESC, a2.ID DESC
             LIMIT 1
        )
-      LEFT JOIN student_school_history h ON TRIM(h.STUDENT_ID)=TRIM(s.STUDENT_ID) AND h.SCHOOL_YEAR=?
       WHERE (a.ID IS NOT NULL OR COALESCE(s.ENROLLMENT_STATUS,'Enrolled')='Enrolled')
-        AND (?='all' OR {$historicalGrade}=?)
-        AND (?='all' OR {$historicalSection}=?)
+        AND (?='all' OR {$currentGrade}=?)
+        AND (?='all' OR {$currentSection}=?)
         AND (?='' OR s.STUDENT_ID=?)
-      ORDER BY {$recordedSection}, s.LAST_NAME, s.FIRST_NAME, s.STUDENT_NAME",
+      ORDER BY {$currentSection}, s.LAST_NAME, s.FIRST_NAME, s.STUDENT_NAME",
 );
 $stmt->bind_param(
-    "ssssssss",
+    "sssssss",
     $date,
-    $exportSchoolYear,
     $grade,
     $grade,
     $section,

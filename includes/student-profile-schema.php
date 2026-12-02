@@ -39,7 +39,7 @@ function ensureStudentProfileColumns(mysqli $conn): void
     // Graduation is performed only by the year-end rollover. A general
     // archived profile must never inherit the Graduated reason merely because
     // it is stored outside the active roster.
-    $conn->query("UPDATE students SET STUDENT_STATUS='Archived', IS_ARCHIVED=1, ARCHIVE_REASON=IF(ARCHIVE_REASON='',IF(ENROLLMENT_STATUS='Graduated','Graduated',ENROLLMENT_STATUS),ARCHIVE_REASON), ARCHIVED_AT=COALESCE(ARCHIVED_AT, NOW()) WHERE ENROLLMENT_STATUS IN ('Graduated','Archived','Transferred','Dropped','Kickout') AND (STUDENT_STATUS<>'Archived' OR IS_ARCHIVED=0 OR ARCHIVE_REASON='')");
+    $conn->query("UPDATE students SET STUDENT_STATUS='Archived', IS_ARCHIVED=1, ARCHIVE_REASON=IF(ARCHIVE_REASON='',IF(ENROLLMENT_STATUS='Graduated','Graduated',ENROLLMENT_STATUS),ARCHIVE_REASON), ARCHIVED_AT=COALESCE(ARCHIVED_AT, NOW()) WHERE ENROLLMENT_STATUS IN ('Graduated','Archived','Transferred','Dropped','Kickout','Expelled') AND (STUDENT_STATUS<>'Archived' OR IS_ARCHIVED=0 OR ARCHIVE_REASON='')");
     // Repair records created by the former migration: only Grade 12 learners
     // can graduate, so an archived Grade 7–11 record labelled Graduated is a
     // manual archive, not a completed senior-high record.
@@ -66,7 +66,7 @@ function studentEnrollmentStatuses(): array
     // Archival and graduation are controlled actions, not enrollment choices.
     // An administrator archives a profile separately; year-end rollover records
     // graduation only for eligible Grade 12 learners.
-    return ['Enrolled', 'Transferred', 'Dropped', 'Kickout'];
+    return ['Enrolled'];
 }
 
 function isValidStudentEnrollmentStatus(string $status): bool

@@ -6,10 +6,13 @@ require "../includes/student-placement-options.php";
 require "../includes/section-catalog-schema.php";
 require "../includes/school-year-schema.php";
 require "../includes/student-promotion-schema.php";
+require "../includes/student-status-schema.php";
+require "../includes/graduation-eligibility.php";
 ensureStudentProfileColumns($conn);
 ensureSectionCatalogColumns($conn);
 ensureSchoolYearRolloverSchema($conn);
 ensureStudentPromotionSchema($conn);
+ensureStudentStatusManagementSchema($conn);
 seedDefaultTeacherSections($conn);
 require "page-guard.php";
 require "../includes/csrf-token.php";
@@ -26,6 +29,8 @@ if (!$row) {
     exit("Student not found.");
 }
 $placement = studentSectionPlacementOptions($conn);
+$statusHistory = studentStatusHistory($conn, (string) $row['STUDENT_ID']);
+$graduationEligibility = (int)($row['GRADE'] ?? 0) === 12 ? studentGraduationEligibility($conn, (string)$row['STUDENT_ID']) : null;
 
 /* Academic records are retained for every school year, so the tab below reads
  * them independently of the student's current grade and section. */
@@ -42,6 +47,9 @@ $academicResult = $academicQuery->get_result();
 while ($academicResult && ($academicRow = $academicResult->fetch_assoc())) {
     $academicRows[] = $academicRow;
 }
+$decisionQuery = $conn->prepare('SELECT SCHOOL_YEAR,DECISION,FAILED_SUBJECTS,IS_RETAINED,REVIEWED_BY,REVIEWED_AT FROM student_promotion_decisions WHERE TRIM(STUDENT_ID)=TRIM(?) ORDER BY SCHOOL_YEAR DESC');
+$decisionQuery->bind_param('s', $row['STUDENT_ID']); $decisionQuery->execute();
+$academicDecisions = $decisionQuery->get_result()->fetch_all(MYSQLI_ASSOC);
 
 $yearSetting = $conn->query("SELECT ACTIVE_SCHOOL_YEAR FROM school_year_settings WHERE ID=1")->fetch_assoc();
 $activeSchoolYear = (string) ($yearSetting["ACTIVE_SCHOOL_YEAR"] ?? "");
@@ -130,7 +138,8 @@ adminSidebar(
 ) ?>">
             <div class="grid gap-5 sm:grid-cols-2">
                 <label class="block text-sm font-bold text-slate-700">LRN<input
-                        class="mt-2 w-full rounded-xl border border-slate-300 px-4 py-3" name="student_id" value="<?= htmlspecialchars(
+                        class="mt-2 w-full rounded-xl border border-slate-300 px-4 py-3" type="text" inputmode="numeric" autocomplete="off" minlength="12" maxlength="13" pattern="\d{12,13}"
+                        oninput="this.value = this.value.replace(/[^0-9]/g, '').slice(0, 13);" name="student_id" value="<?= htmlspecialchars(
             $row["STUDENT_ID"],
         ) ?>" required></label>
                 <label class="block text-sm font-bold text-slate-700">Grade<select id="student-grade"
@@ -143,25 +152,11 @@ adminSidebar(
     : "" ?>>Grade <?= $grade ?></option><?php endforeach; ?>
                     </select></label>
             </div>
-            <label class="block text-sm font-bold text-slate-700">Enrollment status<select
-                    id="student-enrollment-status" class="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3" name="enrollment_status"
-                    required><?php foreach (
-          studentEnrollmentStatuses()
-          as $status
-      ): ?><option value="<?= htmlspecialchars($status) ?>" <?= ($row[
-    "ENROLLMENT_STATUS"
-] ??
-    "Enrolled") ===
-$status
-    ? "selected"
-    : "" ?>><?= htmlspecialchars(
-    $status,
-) ?></option><?php endforeach; ?></select><span class="mt-2 block text-xs font-normal text-slate-500">Only enrolled
-                    students can use attendance scanning. Archived and inactive profiles remain in the system with their
-                    records.</span></label>
-            <label id="student-archive-reason-field" class="block text-sm font-bold text-slate-700">Archive reason
-                <input id="student-archive-reason" class="mt-2 w-full rounded-xl border border-slate-300 px-4 py-3" name="archive_reason" maxlength="255"
-                    value="<?= htmlspecialchars((string) ($row['ARCHIVE_REASON'] ?? '')) ?>" placeholder="Required for Dropped, Kickout, or Transferred"></label>
+            <div class="rounded-xl border border-slate-200 bg-slate-50 p-4 sm:col-span-2">
+                <p class="text-xs font-bold uppercase tracking-widest text-slate-500">Enrollment status</p>
+                <p class="mt-1 text-lg font-black text-slate-900"><?= htmlspecialchars((string)($row['ENROLLMENT_STATUS'] ?? 'Enrolled')) ?><?= ($row['STUDENT_STATUS'] ?? 'Active') === 'Pending' ? ' · Pending strand placement' : '' ?></p>
+                <p class="mt-1 text-sm text-slate-600"><?= ($row['STUDENT_STATUS'] ?? 'Active') === 'Pending' ? 'Select the learner\'s Grade 11 strand and section, then save to activate the placement.' : 'Status changes require a documented, authorized action and preserve attendance, enrollment, and academic history.' ?></p>
+            </div>
             <div class="grid gap-5 sm:grid-cols-2">
                 <label id="strand-field" class="text-sm font-bold text-slate-700">Strand<select id="student-strand"
                         class="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3"
@@ -194,6 +189,22 @@ $status
             <button class="btn btn-primary">Save
                 changes</button>
         </form>
+        <?php if (($row['ENROLLMENT_STATUS'] ?? 'Enrolled') === 'Enrolled'): ?>
+        <section class="mt-5 rounded-2xl border border-amber-200 bg-amber-50 p-6">
+            <h3 class="font-black text-amber-900">Record student exit status</h3>
+            <p class="mt-1 text-sm text-amber-800">Dropped, Transferred, and Expelled actions remove the learner from active attendance while preserving all records.</p>
+            <form action="apply-student-status.php" method="post" class="mt-4 grid gap-4 sm:grid-cols-2">
+                <input type="hidden" name="id" value="<?= (int)$row['ID'] ?>"><input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_token']) ?>">
+                <label class="text-sm font-bold text-slate-700">Action<select name="status" required class="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3"><option value="">Choose action</option><?php foreach (studentExitStatuses() as $status): ?><option value="<?= $status ?>"><?= $status ?></option><?php endforeach; ?></select></label>
+                <label class="text-sm font-bold text-slate-700">Effective date<input type="date" name="effective_date" max="<?= date('Y-m-d') ?>" value="<?= date('Y-m-d') ?>" required class="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3"></label>
+                <label class="text-sm font-bold text-slate-700 sm:col-span-2">Reason category<input name="reason_category" maxlength="80" required placeholder="School-approved reason category" class="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3"></label>
+                <label class="text-sm font-bold text-slate-700 sm:col-span-2">Explanation<textarea name="explanation" maxlength="1000" required rows="3" class="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3" placeholder="Document the approved basis for this action."></textarea></label>
+                <label class="text-sm font-bold text-slate-700 sm:col-span-2">Administrator password<input type="password" autocomplete="current-password" name="current_password" required class="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3"></label>
+                <button class="btn btn-danger sm:col-span-2">Authorize status action</button>
+            </form>
+        </section>
+        <?php endif; ?>
+        <?php if ($statusHistory): ?><section class="mt-5 rounded-2xl border border-slate-200 p-5"><h3 class="font-black text-slate-900">Status history</h3><div class="mt-3 space-y-3"><?php foreach ($statusHistory as $entry): ?><article class="rounded-xl bg-slate-50 p-3 text-sm"><p class="font-bold text-slate-900"><?= htmlspecialchars($entry['NEW_STATUS']) ?> · <?= htmlspecialchars($entry['EFFECTIVE_DATE']) ?></p><p class="text-slate-700"><?= htmlspecialchars($entry['REASON_CATEGORY']) ?> — <?= htmlspecialchars($entry['EXPLANATION']) ?></p><p class="mt-1 text-xs text-slate-500">Authorized by <?= htmlspecialchars($entry['APPROVED_BY']) ?><?= $entry['LEGACY_SOURCE_STATUS'] ? ' · legacy source: '.htmlspecialchars($entry['LEGACY_SOURCE_STATUS']) : '' ?></p></article><?php endforeach; ?></div></section><?php endif; ?>
         <form id="archive-form" action="archive-student.php" method="post" class="hidden"><input name="id" value="<?= $row[
         "ID"
     ] ?>"><input name="csrf_token" value="<?= htmlspecialchars(
@@ -239,6 +250,15 @@ $status
                 ]) ?>
             </div>
         </div>
+        <?php if ($academicDecisions): ?><section class="mt-5 rounded-2xl border border-slate-200 p-5"><h3 class="font-black text-slate-900">Academic decisions</h3><div class="mt-3 grid gap-3 sm:grid-cols-2"><?php foreach ($academicDecisions as $decision): ?><article class="rounded-xl bg-slate-50 p-3 text-sm"><p class="font-bold text-slate-900"><?= htmlspecialchars($decision['SCHOOL_YEAR']) ?> · <?= htmlspecialchars($decision['DECISION']) ?></p><p class="text-slate-600"><?= (int)$decision['FAILED_SUBJECTS'] ?> failed subject<?= (int)$decision['FAILED_SUBJECTS'] === 1 ? '' : 's' ?><?= !empty($decision['IS_RETAINED']) ? ' · Retained' : '' ?></p><?php if ($decision['REVIEWED_BY']): ?><p class="mt-1 text-xs text-slate-500">Reviewed by <?= htmlspecialchars($decision['REVIEWED_BY']) ?><?= $decision['REVIEWED_AT'] ? ' · '.htmlspecialchars($decision['REVIEWED_AT']) : '' ?></p><?php endif; ?></article><?php endforeach; ?></div></section><?php endif; ?>
+        <?php if ($graduationEligibility !== null): ?>
+        <section class="mt-5 rounded-2xl border <?= $graduationEligibility['eligible'] ? 'border-emerald-200 bg-emerald-50' : 'border-amber-200 bg-amber-50' ?> p-5">
+            <h3 class="font-black text-slate-900">Grade 12 graduation eligibility</h3>
+            <?php if ($graduationEligibility['eligible']): ?><p class="mt-1 text-sm text-emerald-800">Grade 11 and Grade 12 curriculum records are complete and passing. Administrator approval is still required.</p>
+            <form action="approve-graduation.php" method="post" class="mt-3 flex flex-wrap items-end gap-3"><input type="hidden" name="id" value="<?= (int)$row['ID'] ?>"><input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_token']) ?>"><label class="text-sm font-bold text-slate-700">Administrator password<input type="password" required name="current_password" autocomplete="current-password" class="mt-1 rounded-xl border border-slate-300 bg-white px-3 py-2"></label><button class="btn btn-primary">Authorize graduation</button></form>
+            <?php else: ?><ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-amber-900"><?php foreach ($graduationEligibility['blockers'] as $blocker): ?><li><?= htmlspecialchars($blocker) ?></li><?php endforeach; ?></ul><?php endif; ?>
+        </section>
+        <?php endif; ?>
 
         <div class="mt-5 w-full overflow-x-auto" data-academic-table-wrap
             <?= $matchingAcademicRows ? "" : "hidden" ?>>
@@ -349,16 +369,6 @@ $status
     strandSelect.onchange = () => updateSeniorSections();
     updatePlacement(true);
 
-    const enrollmentStatusSelect = document.getElementById('student-enrollment-status');
-    const archiveReasonField = document.getElementById('student-archive-reason-field');
-    const archiveReasonInput = document.getElementById('student-archive-reason');
-    function syncArchiveReason() {
-        const requiresReason = ['Transferred', 'Dropped', 'Kickout'].includes(enrollmentStatusSelect.value);
-        archiveReasonField.hidden = !requiresReason;
-        archiveReasonInput.required = requiresReason;
-    }
-    enrollmentStatusSelect.addEventListener('change', syncArchiveReason);
-    syncArchiveReason();
 </script>
 <script>
     (() => {

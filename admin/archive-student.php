@@ -19,7 +19,7 @@ if ($id < 1) {
 
 // Keep the profile, photo, and all attendance records. Archived students are
 // excluded from all scanning endpoints because only Enrolled students can scan.
-$archive = $conn->prepare("UPDATE students SET ENROLLMENT_STATUS='Archived', STUDENT_STATUS='Archived', ARCHIVE_REASON='Manual archive', ARCHIVED_AT=NOW() WHERE ID=? AND COALESCE(STUDENT_STATUS,'Active')<>'Archived'");
+$archive = $conn->prepare("UPDATE students SET ENROLLMENT_STATUS='Archived', STUDENT_STATUS='Archived', IS_ARCHIVED=1, ARCHIVE_REASON='Manual archive', ARCHIVED_AT=NOW() WHERE ID=? AND COALESCE(STUDENT_STATUS,'Active')<>'Archived'");
 $archive->bind_param('i', $id);
 $archive->execute();
 

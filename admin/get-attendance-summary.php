@@ -4,6 +4,7 @@ require "../config/db_conn.php";
 require "../includes/attendance-schema.php";
 require "../includes/attendance-scan-events-schema.php";
 require "../includes/school-calendar-schema.php";
+require "../includes/automatic-absence.php";
 ensureAttendanceTimeOutColumn($conn);
 ensureAttendanceScanEventsSchema($conn);
 ensureSchoolCalendarSchema($conn);
@@ -17,6 +18,7 @@ if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
     echo json_encode(["ok" => false, "message" => "Invalid date."]);
     exit();
 }
+if ($date === date('Y-m-d')) finalizeAutomaticAbsences($conn);
 $start = $date . " 00:00:00";
 $end = date("Y-m-d", strtotime($date . " +1 day")) . " 00:00:00";
 
@@ -78,14 +80,24 @@ $needsReview = 0;
 $incomplete = 0;
 $rejected = 0;
 if ($day["is_school_day"]) {
-    $finalized = $date < date("Y-m-d") || date("H:i:s") >= ATTENDANCE_ABSENCE_FINALIZE_AT;
+    // Grades 11–12 close at 2:30 PM; Grades 7–10 close at 4:30 PM.  Do not
+    // use the retired single cutoff constant here: it caused this JSON
+    // endpoint to fail and left all summary cards blank.
+    $today = date('Y-m-d');
+    $clock = date('H:i:s');
+    $finalized = $date < $today || $clock >= ATTENDANCE_JHS_ABSENCE_FINALIZE_AT;
+    $reviewGradePredicate = '';
+    if ($date === $today && !$finalized && $clock >= ATTENDANCE_SHS_ABSENCE_FINALIZE_AT) {
+        $finalized = true;
+        $reviewGradePredicate = ' AND COALESCE(a.GRADE_SNAPSHOT,s.GRADE) BETWEEN 11 AND 12';
+    }
     if ($finalized) {
         $sql =
             "SELECT COUNT(*) total FROM attendance a
                LEFT JOIN students s ON TRIM(s.STUDENT_ID)=TRIM(a.STUDENT_ID)
               WHERE DATE(a.TIME_IN)=? AND TIME(a.TIME_IN)<>'00:00:00'
                 AND a.TIME_OUT IS NULL
-                AND COALESCE(a.ATTENDANCE_REMARK,'') NOT IN ('Absent','Excused absence')";
+                AND COALESCE(a.ATTENDANCE_REMARK,'') NOT IN ('Absent','Excused absence')" . $reviewGradePredicate;
         $types = "s";
         $params = [$date];
         if ($gradeFilter !== null) {

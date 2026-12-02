@@ -57,7 +57,7 @@ if ($studentId === "") {
 }
 
 $lookup = $conn->prepare(
-    "SELECT STUDENT_ID, STUDENT_NAME, GRADE, STRAND, SECTION, COALESCE(ENROLLMENT_STATUS,'Enrolled') ENROLLMENT_STATUS
+    "SELECT STUDENT_ID, STUDENT_NAME, GRADE, STRAND, SECTION, COALESCE(ENROLLMENT_STATUS,'Enrolled') ENROLLMENT_STATUS, COALESCE(STUDENT_STATUS,'Active') STUDENT_STATUS, COALESCE(IS_ARCHIVED,0) IS_ARCHIVED
        FROM students WHERE TRIM(STUDENT_ID) = TRIM(?) LIMIT 1",
 );
 $lookup->bind_param("s", $studentId);
@@ -68,7 +68,7 @@ if (!$student) {
     echo json_encode(["ok" => false, "message" => "Student not found."]);
     exit();
 }
-if ($student["ENROLLMENT_STATUS"] !== "Enrolled") {
+if ($student["ENROLLMENT_STATUS"] !== "Enrolled" || !empty($student['IS_ARCHIVED'])) {
     http_response_code(422);
     echo json_encode([
         "ok" => false,
@@ -77,6 +77,11 @@ if ($student["ENROLLMENT_STATUS"] !== "Enrolled") {
             strtolower($student["ENROLLMENT_STATUS"]) .
             " and cannot record attendance.",
     ]);
+    exit();
+}
+if (($student['STUDENT_STATUS'] ?? 'Active') === 'Pending') {
+    http_response_code(422);
+    echo json_encode(['ok' => false, 'message' => 'Grade 11 strand and section placement is still pending; attendance cannot be recorded yet.']);
     exit();
 }
 

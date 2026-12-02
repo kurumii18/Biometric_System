@@ -25,10 +25,6 @@ $name = trim($firstName . " " . $lastName);
 $user = trim($_POST["teacher_user"] ?? "");
 $pass = $_POST["teacher_pass"] ?? "";
 $confirm = $_POST["teacher_confirm"] ?? "";
-$assignments = postedTeacherAssignments($conn);
-if (isset($_POST['assignment_grade']) && !$assignments) {
-    http_response_code(400); exit('Choose valid subject teaching assignments or remove the empty assignment rows.');
-}
 if (
     $firstName === "" ||
     $lastName === "" ||
@@ -68,9 +64,6 @@ try {
     }
     $teacherId = (int) $conn->insert_id;
     $conn->query("UPDATE teachers SET MUST_CHANGE_PASSWORD=1 WHERE TEACHER_ID=".$teacherId);
-    if ($assignments) {
-        replaceTeacherAssignments($conn, $teacherId, $assignments);
-    }
     $importedAssignments = empty($_POST['advisory_section_id']) ? assignRememberedAdviserClasses($conn, $teacherId, $name) : 0;
     if (!empty($_POST['advisory_section_id'])) setTeacherAdvisory($conn, $teacherId, (int)$_POST['advisory_section_id']);
     $conn->commit();
@@ -80,14 +73,12 @@ try {
     header('Location: teacher-list.php'); exit;
 }
 $_SESSION["toast"] = [
-    "message" => $assignments
-        ? "Teacher account and assignment created successfully."
-        : ($importedAssignments
-            ? "Teacher account created and matched to " .
-                $importedAssignments .
-                " imported adviser class" .
-                ($importedAssignments === 1 ? "." : "es.")
-            : 'Teacher account created successfully.'),
+    "message" => $importedAssignments
+        ? "Teacher account created and matched to " .
+            $importedAssignments .
+            " imported adviser class" .
+            ($importedAssignments === 1 ? "." : "es.")
+        : 'Teacher account created successfully.',
     "type" => "success",
 ];
 header("Location: teacher-list.php");

@@ -131,11 +131,6 @@ adminSidebar(
             </p>
         </div>
         <div class="flex items-center gap-2">
-            <a id="history-export" href="export-scan-events.php?date_from=<?= htmlspecialchars(
-                $defaultAttendanceDate,
-            ) ?>&date_to=<?= htmlspecialchars(
-    $defaultAttendanceDate,
-) ?>" class="btn btn-secondary btn-sm" hidden>Export scans</a>
             <a id="export-link" href="export-attendance.php?date=<?= htmlspecialchars(
                 $defaultAttendanceDate,
             ) ?>&grade=all&section=all" class="btn btn-success">Export daily</a>
@@ -244,7 +239,6 @@ adminSidebar(
                     <option value="cooldown">Cooldown</option>
                     <option value="duplicate">Duplicate</option>
                     <option value="ignored">Ignored</option>
-                    <option value="unrecognized">Unrecognized</option>
                 </select></label>
             <label class="table-filter-control flex-1 text-sm font-bold text-slate-700">History
                 from<input id="date-from-filter" type="date" value="<?= htmlspecialchars(

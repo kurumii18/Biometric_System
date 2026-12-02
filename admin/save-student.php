@@ -1,12 +1,13 @@
 <?php
 session_start();
+require_once '../includes/student-placement-options.php';
 if(!isset($_POST['csrf_token']) || $_POST['csrf_token'] !== ($_SESSION['csrf_token'] ?? null)){
     die("Invalid CSRF token.");
 }
 
 $student_id = trim($_POST['student_id'] ?? '');
-if (!preg_match('/^\d{12}$/', $student_id)) {
-    $_SESSION['toast'] = ['message' => 'Error: LRN must be exactly 12 digits and contain only numbers.', 'type' => 'error'];
+if (!isValidStudentLrn($student_id)) {
+    $_SESSION['toast'] = ['message' => 'Error: LRN must be 12 or 13 digits and contain only numbers.', 'type' => 'error'];
     header('Location: add-student.php');
     exit;
 }
@@ -14,7 +15,7 @@ if (!preg_match('/^\d{12}$/', $student_id)) {
 require "../config/db_conn.php";
 require "page-guard.php";
 require '../includes/student-profile-schema.php';
-require '../includes/student-placement-options.php';
+require_once '../includes/student-placement-options.php';
 require '../includes/section-catalog-schema.php';
 require '../includes/student-face-references.php';
 ensureStudentFaceReferences($conn);

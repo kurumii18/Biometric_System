@@ -68,15 +68,14 @@ checkPromotion('Different section capacities are respected',function(){
     foreach ($plan['destinations']['8|']['groups'] as $group) if(count($group['students'])>sectionCapacity($group['section']))throw new RuntimeException('Capacity exceeded');
     expectPromotion(array_values(sectionCounts($plan)),[0,10,21,20]);
 });
-checkPromotion('Missing quarters and missing subjects stay informational and never block',function(){
-    $context=fixtureContext([[95,95,95,null]]);$plan=fixturePlan($context);expectPromotion($plan['blocked'],false);expectPromotion($plan['summary']['honor'],1);
-    $context['required'][]=['GRADE'=>7,'STRAND'=>'','SUBJECT'=>'Science'];$missing=fixturePlan($context);
-    expectPromotion($missing['blocked'],false);expectPromotion($missing['summary']['promoted'],1);
+checkPromotion('Missing grades never qualify as passing or honor eligible',function(){
+    $context=fixtureContext([[95,95,95,null]]);$standing=fixturePlan($context)['students']['LRN0000']['standing'];expectPromotion($standing['complete'],false);expectPromotion($standing['honor'],false);
+    $context['required'][]=['GRADE'=>7,'STRAND'=>'','SUBJECT'=>'Science'];$standing=fixturePlan($context)['students']['LRN0000']['standing'];expectPromotion($standing['missing_subjects'],['Science']);
 });
-checkPromotion('Missing curriculum and inconsistent final grades never deadlock promotion',function(){
-    $context=fixtureContext([95]);$context['required']=[];expectPromotion(fixturePlan($context)['blocked'],false);
+checkPromotion('Missing curriculum and inconsistent final grades are incomplete',function(){
+    $context=fixtureContext([95]);$context['required']=[];expectPromotion(fixturePlan($context)['students']['LRN0000']['standing']['complete'],false);
     $context=fixtureContext([95]);$context['results'][0]['FINAL_GRADE']=90;$plan=fixturePlan($context);
-    expectPromotion($plan['blocked'],false);expectPromotion($plan['summary']['promoted'],1);
+    expectPromotion($plan['students']['LRN0000']['standing']['complete'],false);
 });
 checkPromotion('Any failing final grade creates remedial eligibility without automatic retention',function(){
     foreach ([1=>'Summer Class / Remedial',2=>'Summer Class / Remedial',3=>'Summer Class / Remedial'] as $failed=>$expected) {
@@ -113,7 +112,7 @@ checkPromotion('Senior-high strands stay separate and each uses its first sectio
     $plan=fixturePlan($context);expectPromotion($plan['summary']['honor'],2);expectPromotion($plan['students']['SHS0']['placement']['STRAND'],'Academic');expectPromotion($plan['students']['SHS1']['placement']['STRAND'],'Techpro');
 });
 checkPromotion('Grade 10 uses the reviewed per-student Grade 11 strand choice',function(){
-    $context=fixtureContext([85]);$context['students'][0]['GRADE']=10;$context['results'][0]['GRADE']=10;
+    $context=fixtureContext([85]);$context['students'][0]['GRADE']=10;$context['results'][0]['GRADE']=10;$context['required'][0]['GRADE']=10;
     $context['sections']=[
         ['SECTION_ID'=>1,'SECTION'=>'Academic One','GRADE'=>11,'STRAND'=>'Academic','CAPACITY'=>40,'SORT_ORDER'=>1,'IS_ACTIVE'=>1],
         ['SECTION_ID'=>2,'SECTION'=>'Techpro One','GRADE'=>11,'STRAND'=>'Techpro','CAPACITY'=>40,'SORT_ORDER'=>1,'IS_ACTIVE'=>1],
@@ -123,21 +122,20 @@ checkPromotion('Grade 10 uses the reviewed per-student Grade 11 strand choice',f
     expectPromotion($plan['students']['LRN0000']['placement']['STRAND'],'Techpro');
     expectPromotion($plan['summary']['promoted'],1);
 });
-checkPromotion('A promoted Grade 10 student requires an explicit strand choice',function(){
-    $context=fixtureContext([85]);$context['students'][0]['GRADE']=10;$context['results'][0]['GRADE']=10;
+checkPromotion('A promoted Grade 10 student advances as pending until a strand choice is recorded',function(){
+    $context=fixtureContext([85]);$context['students'][0]['GRADE']=10;$context['results'][0]['GRADE']=10;$context['required'][0]['GRADE']=10;
     $context['sections']=[
         ['SECTION_ID'=>1,'SECTION'=>'Academic One','GRADE'=>11,'STRAND'=>'Academic','CAPACITY'=>40,'SORT_ORDER'=>1,'IS_ACTIVE'=>1],
         ['SECTION_ID'=>2,'SECTION'=>'Techpro One','GRADE'=>11,'STRAND'=>'Techpro','CAPACITY'=>40,'SORT_ORDER'=>1,'IS_ACTIVE'=>1],
     ];
-    try {
-        buildPromotionPlan($context,promotionValidatedTargets(promotionDefaultTargets($context['students'])),['strand_choices'=>[],'require_grade10_strands'=>true]);
-    } catch (RuntimeException $error) {
-        expectPromotion($error->getMessage(),'Choose Academic or Techpro for Grade 10 student LRN0000.');
-        return;
-    }
-    throw new RuntimeException('A missing Grade 10 strand choice should block the plan.');
+    $plan=buildPromotionPlan($context,promotionValidatedTargets(promotionDefaultTargets($context['students'])),['strand_choices'=>[],'require_grade10_strands'=>true]);
+    expectPromotion($plan['students']['LRN0000']['standing']['decision'],'Pending strand selection');
+    expectPromotion(isset($plan['pending_strand']['LRN0000']),true);
+    expectPromotion($plan['students']['LRN0000']['placement'],null);
+    expectPromotion($plan['summary']['promoted'],1);
+    expectPromotion($plan['blocked'],false);
 });
-checkPromotion('Grade 10 admin transfer and drop choices archive learners without a strand',function(){
+checkPromotion('Rollover rejects unaudited exit choices',function(){
     $context=fixtureContext([85,85]);
     foreach ($context['students'] as &$student) $student['GRADE']=10;unset($student);
     foreach ($context['results'] as &$result) $result['GRADE']=10;unset($result);
@@ -146,10 +144,9 @@ checkPromotion('Grade 10 admin transfer and drop choices archive learners withou
         ['SECTION_ID'=>2,'SECTION'=>'Techpro One','GRADE'=>11,'STRAND'=>'Techpro','CAPACITY'=>40,'SORT_ORDER'=>1,'IS_ACTIVE'=>1],
     ];
     $targets=promotionValidatedTargets(promotionDefaultTargets($context['students']));
-    $plan=buildPromotionPlan($context,$targets,['outcomes'=>['LRN0000'=>'Transferred','LRN0001'=>'Dropped'],'archive_reasons'=>['LRN0000'=>'Moved to another school','LRN0001'=>'Requested withdrawal'],'require_grade10_strands'=>true]);
-    expectPromotion($plan['summary']['transferred'],1);expectPromotion($plan['summary']['dropped'],1);
-    expectPromotion($plan['archives']['LRN0000']['reason'],'Transferred');expectPromotion($plan['archives']['LRN0001']['reason'],'Dropped');
-    expectPromotion(isset($plan['students']['LRN0000']),false);expectPromotion(isset($plan['students']['LRN0001']),false);
+    try { buildPromotionPlan($context,$targets,['outcomes'=>['LRN0000'=>'Transferred'],'require_grade10_strands'=>true]); }
+    catch (RuntimeException $error) { expectPromotion($error->getMessage(),'Invalid promotion outcome for LRN0000.'); return; }
+    throw new RuntimeException('Rollover must not create unaudited exit statuses.');
 });
 checkPromotion('Grade 12 learners with failed subjects stay in Grade 12',function(){
     $context=fixtureContext([70]);
@@ -159,9 +156,9 @@ checkPromotion('Grade 12 learners with failed subjects stay in Grade 12',functio
     $plan=fixturePlan($context);
     expectPromotion($plan['students']['LRN0000']['standing']['decision'],'Retained');
     expectPromotion($plan['summary']['retained'],1);expectPromotion($plan['summary']['graduated'],0);
-    expectPromotion($plan['students']['LRN0000']['placement'],null);
+    expectPromotion($plan['students']['LRN0000']['placement']['GRADE'],12);
 });
-checkPromotion('Transferred and dropped students are queued for archival',function(){
+checkPromotion('Pre-existing exit statuses are represented without changing their history',function(){
     $context=fixtureContext([85]);
     $context['archive_students']=[
         ['STUDENT_ID'=>'TRANSFER','ENROLLMENT_STATUS'=>'Transferred'],
@@ -210,20 +207,20 @@ checkPromotion('Review pagination counts distinct students and missing records a
     }
     $review=promotionReviewPage($plan,0,'',2);
     // DEBUG
-    expectPromotion($review['students'],40);expectPromotion($review['missing'],0);
-    expectPromotion($review['ready'],40);expectPromotion($review['total'],40);
+    expectPromotion($review['students'],40);expectPromotion($review['missing'],40);
+    expectPromotion($review['ready'],0);expectPromotion($review['total'],40);
     expectPromotion(count($review['rows']),15);expectPromotion($review['pages'],3);
     expectPromotion(count(promotionReviewPage($plan,0,'',999)['rows']),10);
     expectPromotion(promotionReviewPage($plan,8)['total'],0);
     expectPromotion(promotionReviewPage($plan,7,'7||Camia')['total'],40);
     expectPromotion(promotionReviewPage($plan,7,'7|Academic|Camia')['total'],0);
-    expectPromotion($plan['blocked'],false);
+    expectPromotion($plan['blocked'],true);
 });
-checkPromotion('Partial grades still contribute to the GWA and remain promotable',function(){
+checkPromotion('Partial grades are incomplete and cannot be marked ready',function(){
     $context=fixtureContext([[95,null,null,null],95]);$review=promotionReviewPage(fixturePlan($context));
-    expectPromotion($review['missing'],0);expectPromotion($review['incomplete'],0);expectPromotion($review['ready'],2);
+    expectPromotion($review['missing'],0);expectPromotion($review['incomplete'],1);expectPromotion($review['ready'],1);
 });
-checkPromotion('Advisory ownership ignores shared subjects and counts subject gaps independently',function(){
+checkPromotion('Advisory ownership is independent of retired subject assignments',function(){
     $context=fixtureContext([95]);
     $context['sections'][0]['IS_ACTIVE']=1;
     $teachers=[['TEACHER_ID'=>1,'TEACHER_NAME'=>'A','TEACHER_STATUS'=>'Active'],['TEACHER_ID'=>2,'TEACHER_NAME'=>'B','TEACHER_STATUS'=>'Active'],['TEACHER_ID'=>3,'TEACHER_NAME'=>'Archived','TEACHER_STATUS'=>'Archived']];
@@ -233,7 +230,7 @@ checkPromotion('Advisory ownership ignores shared subjects and counts subject ga
     $audit=teacherAssignmentDiagnostics($teachers,$advisories,$subjects,$sections,$context['students'],$context['required']);
     expectPromotion($audit['advisory_reviews'],[]);expectPromotion($audit['assigned_teachers'],2);
     $without=teacherAssignmentDiagnostics($teachers,$advisories,[],$sections,$context['students'],$context['required']);
-    expectPromotion($without['advisory_reviews'],[]);expectPromotion(count($without['missing_subject_assignments']),1);
+    expectPromotion($without['advisory_reviews'],[]);expectPromotion(count($without['missing_subject_assignments']),0);
     $advisories[]=['TEACHER_ID'=>1,'SECTION_ID'=>2,'RELEASED_AT'=>null];
     expectPromotion(count(teacherAssignmentDiagnostics($teachers,$advisories,$subjects,$sections,[],[])['advisory_reviews']),2);
 });

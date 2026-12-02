@@ -6,12 +6,10 @@ require_once "../includes/teacher-profile-schema.php";
 require_once "../includes/teacher-assignment-schema.php";
 require "../includes/csrf-token.php";
 require_once "../includes/school-year-schema.php";
-require_once "../includes/promotion-planner.php";
 ensureAttendanceTimeOutColumn($conn);
 ensureTeacherProfileColumns($conn);
 ensureTeacherAssignmentSchema($conn);
 ensureSchoolYearRolloverSchema($conn);
-ensureStudentPromotionSchema($conn);
 require "components.php";
 $id = (int) ($_GET["id"] ?? 0);
 $teacherId = (int) ($_SESSION["teacher-id"] ?? 0);
@@ -61,28 +59,8 @@ if (!$matchingAssignments) {
     http_response_code(403);
     exit('That student is not in your assigned strand.');
 }
-$subjectAssignments = teacherAssignments($conn, $teacherId);
-$assignedSubject = '';
-foreach ($subjectAssignments as $subjectAssignment) {
-    if ((int)$subjectAssignment['GRADE'] === (int)$student['GRADE'] && $subjectAssignment['STRAND'] === $student['STRAND'] && $subjectAssignment['SECTION'] === $student['SECTION']) $assignedSubject = trim($subjectAssignment['SUBJECT']);
-}
 $setting = $conn->query('SELECT ACTIVE_SCHOOL_YEAR FROM school_year_settings WHERE ID=1')->fetch_assoc();
 $schoolYear = (string) ($setting['ACTIVE_SCHOOL_YEAR'] ?? '');
-$resultQuery = $conn->prepare('SELECT * FROM student_subject_results WHERE STUDENT_ID=? AND SCHOOL_YEAR=? ORDER BY SUBJECT');
-$resultQuery->bind_param('ss', $student['STUDENT_ID'], $schoolYear);
-$resultQuery->execute();
-$academicResults = [];
-$failedSubjects = 0;
-$resultRows = $resultQuery->get_result();
-while ($resultRows && ($result = $resultRows->fetch_assoc())) {
-    $academicResults[] = $result;
-    if ($result['RESULT'] === 'Failed') $failedSubjects++;
-}
-$requiredQuery = $conn->prepare('SELECT SUBJECT FROM promotion_required_subjects WHERE SCHOOL_YEAR=? AND GRADE=? AND STRAND=? ORDER BY SUBJECT');
-$requiredQuery->bind_param('sis', $schoolYear, $student['GRADE'], $student['STRAND']);
-$requiredQuery->execute();
-$requiredSubjects = array_column($requiredQuery->get_result()->fetch_all(MYSQLI_ASSOC), 'SUBJECT');
-$promotionDecision = promotionAcademicStanding($student, $academicResults, $requiredSubjects)['decision'];
 $log = $conn->prepare(
     "SELECT TIME_IN,LUNCH_OUT,AFTERNOON_TIME_IN,TIME_OUT,ATTENDANCE_REMARK,ATTENDANCE_NOTE FROM attendance WHERE TRIM(STUDENT_ID)=TRIM(?) AND IS_AUTO_ABSENT=0 ORDER BY TIME_IN DESC",
 );
@@ -145,38 +123,20 @@ teacherShell("Student profile");
             </span>
     </aside>
 
-    <!-- Academic Results + Attendance Log -->
+    <!-- Retention recommendation + Attendance Log -->
     <div class="xl:col-span-2 w-full flex flex-col gap-6">
-        <!-- Academic Results Card -->
+        <!-- Retention recommendation card -->
         <section class="w-full rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
             <div class="card-header">
                 <div class="flex items-start justify-between gap-3 w-full min-w-0">
                     <div>
-                        <h2 class="text-lg font-black text-slate-900 dark:text-white">Academic results</h2>
-                        <p class="mt-0.5 text-sm text-slate-500 dark:text-slate-400">School year <?= htmlspecialchars($schoolYear) ?>. Record
-                            quarterly grades in Grading to calculate this student's subject result.</p>
+                        <h2 class="text-lg font-black text-slate-900 dark:text-white">Retention request</h2>
+                        <p class="mt-0.5 text-sm text-slate-500 dark:text-slate-400">School year <?= htmlspecialchars($schoolYear) ?>. Send a reason for administrator review from the class roster.</p>
                     </div>
-                    <span
-                        class="shrink-0 max-w-[45%] text-center rounded-full px-3 py-1 text-sm font-bold <?= $promotionDecision === 'Promoted' ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400' : ($promotionDecision === 'Summer class required' ? 'bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-400' : 'bg-rose-50 text-rose-700 dark:bg-rose-500/10 dark:text-rose-400') ?>"><?= htmlspecialchars($promotionDecision) ?></span>
                 </div>
             </div>
             <div class="card-body">
-                <?php if ($academicResults): ?>
-                <div class="flex flex-wrap gap-2 mb-4">
-                    <?php foreach ($academicResults as $academicResult): ?>
-                    <span
-                        class="rounded-lg px-3 py-1.5 text-sm font-bold <?= $academicResult['RESULT'] === 'Passed' ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400' : 'bg-rose-50 text-rose-700 dark:bg-rose-500/10 dark:text-rose-400' ?>"><?= htmlspecialchars($academicResult['SUBJECT']) ?>:
-                        <?= htmlspecialchars($academicResult['RESULT']) ?></span>
-                    <?php endforeach; ?>
-                </div>
-                <?php endif; ?>
-                <p class="text-sm text-slate-600 dark:text-slate-400 mb-4">Promotion rule: 0–1 failed subject = promoted; 2 = summer class; 3
-                    or more = retained in the current grade.</p>
-
-                <?php if ($assignedSubject !== ''): ?>
-                <a class="btn btn-primary" href="grading.php?<?= htmlspecialchars(http_build_query(['grade'=>$grade,'section'=>$section]),ENT_QUOTES) ?>">Open quarterly grading: <?= htmlspecialchars($assignedSubject) ?></a>
-                <p class="mt-2 text-sm text-slate-500">Subject results are calculated from entered grades. Promotion requires all required subjects and all four quarters.</p>
-                <?php else: ?><p class="text-sm text-slate-500">No subject grading permission assigned for this class.</p><?php endif; ?>
+                <p class="text-sm text-slate-600 dark:text-slate-400">Use “Request retention” in the Students roster and enter the reason in its confirmation window.</p>
             </div>
         </section>
 

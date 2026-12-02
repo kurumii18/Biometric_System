@@ -15,9 +15,6 @@ function ensureAttendanceTimeOutColumn(mysqli $conn): void
     if(!isset($columns['GRADE_SNAPSHOT']))$conn->query('ALTER TABLE attendance ADD COLUMN GRADE_SNAPSHOT TINYINT UNSIGNED NULL AFTER STUDENT_NAME');
     if(!isset($columns['STRAND_SNAPSHOT']))$conn->query("ALTER TABLE attendance ADD COLUMN STRAND_SNAPSHOT VARCHAR(20) NOT NULL DEFAULT '' AFTER GRADE_SNAPSHOT");
     if(!isset($columns['SECTION_SNAPSHOT']))$conn->query("ALTER TABLE attendance ADD COLUMN SECTION_SNAPSHOT VARCHAR(80) NOT NULL DEFAULT '' AFTER STRAND_SNAPSHOT");
-    // Automatic absences were retired in favor of teacher-confirmed records.
-    // Remove only the old system-generated rows; teacher-marked absences use 0.
-    $conn->query('DELETE FROM attendance WHERE IS_AUTO_ABSENT=1');
     ensureAttendanceDailyUniqueness($conn);
     $conn->query("CREATE TABLE IF NOT EXISTS attendance_day_settings (ID TINYINT UNSIGNED NOT NULL PRIMARY KEY, WHOLE_DAY_ENABLED TINYINT(1) NOT NULL DEFAULT 0, UPDATED_AT TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)");
     $conn->query("INSERT IGNORE INTO attendance_day_settings (ID, WHOLE_DAY_ENABLED) VALUES (1, 0)");
@@ -87,10 +84,19 @@ function setWholeDayAttendance(mysqli $conn, bool $enabled): void
 }
 
 const ATTENDANCE_LATE_FROM = '07:21:00';
-const ATTENDANCE_ABSENCE_FINALIZE_AT = '23:59:00';
+const ATTENDANCE_JHS_ABSENCE_FINALIZE_AT = '16:30:00';
+const ATTENDANCE_SHS_ABSENCE_FINALIZE_AT = '14:30:00';
 const ATTENDANCE_TIME_OUT_COOLDOWN_SECONDS = 120;
 const ATTENDANCE_LUNCH_OUT_FROM = '11:40:00';
 const ATTENDANCE_AFTERNOON_TIME_IN_FROM = '12:20:00';
+
+/** Fixed attendance cutoffs are independent of optional whole-day scan mode. */
+function attendanceAbsenceCutoffForGrade(int $grade): string
+{
+    return $grade >= 11 && $grade <= 12
+        ? ATTENDANCE_SHS_ABSENCE_FINALIZE_AT
+        : ATTENDANCE_JHS_ABSENCE_FINALIZE_AT;
+}
 
 /** Returns the number of seconds before a recorded time in may become a time out. */
 function attendanceTimeOutCooldownRemaining(?string $timeIn): int

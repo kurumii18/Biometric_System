@@ -61,6 +61,7 @@ $refreshExistingName = $conn->prepare("UPDATE students SET STUDENT_NAME=?, FIRST
 $seen = [];
 $inserted = 0;
 $updated = 0;
+$alreadyRegistered = 0;
 $skipped = [];
 $defaultImage = 'image/student-preview.png';
 
@@ -88,7 +89,7 @@ try {
 
         if ($studentId === '' && $firstName === '' && $lastName === '' && $grade === 0 && $age === 0 && $address === '' && $section === '') continue;
         $validPlacement = isValidStudentPlacement($grade, $strand, $section) || isApprovedStudentSection($conn, $grade, $strand, $section);
-        if ($studentId === '' || $firstName === '' || $lastName === '' || !isValidStudentAge($age) || $address === '' || !$validPlacement || !isValidStudentEnrollmentStatus($enrollmentStatus)) {
+        if ($studentId === '' || !isValidStudentLrn($studentId) || $firstName === '' || $lastName === '' || !isValidStudentAge($age) || $address === '' || !$validPlacement || !isValidStudentEnrollmentStatus($enrollmentStatus)) {
             $skipped[] = "Row {$rowNumber}: missing or invalid LRN, name, age, address, grade, strand, section, or status.";
             continue;
         }
@@ -104,6 +105,7 @@ try {
         $exists->bind_param('s', $studentId);
         $exists->execute();
         if ($exists->get_result()->num_rows) {
+            $alreadyRegistered++;
             if (!empty($schoolFormRows) && $middleName !== '') {
                 $refreshExistingName->bind_param('sssss', $studentName, $firstName, $middleName, $lastName, $studentId);
                 $refreshExistingName->execute();
@@ -129,6 +131,7 @@ try {
     importRedirect(['error' => 'Nothing was imported because the database could not save the file: ' . $error->getMessage()]);
 }
 
+$adviserNotice = '';
 if ($schoolFormAdviser !== '' && $schoolFormGrade >= 7 && $schoolFormGrade <= 12 && $schoolFormSection !== '') {
     rememberImportedAdviserAssignment($conn, $schoolFormAdviser, $schoolFormGrade, '', $schoolFormSection);
     $adviserKey = studentImportPersonNameKey($schoolFormAdviser);
@@ -150,16 +153,16 @@ if ($schoolFormAdviser !== '' && $schoolFormGrade >= 7 && $schoolFormGrade <= 12
         try {
             $added = assignRememberedAdviserClasses($conn, $teacherId, $matches[0]['TEACHER_NAME']);
             $conn->commit();
-            $_SESSION['toast'] = ['message' => $added ? 'Advisory class assigned.' : 'Students imported. Existing advisory assignment retained.', 'type' => 'success'];
+            $adviserNotice = $added ? 'Advisory class assigned.' : 'Existing advisory assignment retained.';
         } catch (Throwable $error) {
             $conn->rollback();
-            $_SESSION['toast'] = ['message' => 'Students imported. The advisory section is already assigned; review advisers in Teachers.', 'type' => 'error'];
+            $adviserNotice = 'The advisory section is already assigned; review advisers in Teachers.';
         }
     } elseif (count($matches) === 0) {
-        $_SESSION['toast'] = ['message' => 'Students were imported, but adviser ' . $schoolFormAdviser . ' has no matching Teacher account yet.', 'type' => 'error'];
+        $adviserNotice = 'Adviser ' . $schoolFormAdviser . ' has no matching Teacher account yet.';
     } else {
-        $_SESSION['toast'] = ['message' => 'Students were imported, but multiple Teacher accounts match adviser ' . $schoolFormAdviser . '. Review the assignment manually.', 'type' => 'error'];
+        $adviserNotice = 'Multiple Teacher accounts match adviser ' . $schoolFormAdviser . '. Review the assignment manually.';
     }
 }
 
-importRedirect(['inserted' => $inserted, 'updated' => $updated, 'skipped' => $skipped, 'school_form' => !empty($schoolFormRows)]);
+importRedirect(['inserted' => $inserted, 'updated' => $updated, 'already_registered' => $alreadyRegistered, 'skipped' => $skipped, 'school_form' => !empty($schoolFormRows), 'adviser_notice' => $adviserNotice]);

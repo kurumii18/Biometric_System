@@ -117,9 +117,28 @@ function xlsxWorksheetXml(array $sheet): string
     $headerRow = $hasBanner ? 4 : 1;
     $firstDataRow = $headerRow + 1;
     $lastColumn = xlsxColumn(max(1, count($headers)));
+    $columnDefinitions = '';
+    $wrappedColumns = [];
+    foreach ($headers as $index => $header) {
+        $label = strtolower(trim((string) $header));
+        $width = match ($label) {
+            'student name' => 36,
+            'reason / comment' => 34,
+            'lrn' => 20,
+            'grade' => 12,
+            'section' => 20,
+            'date' => 14,
+            'time in', 'time out' => 15,
+            'status' => 19,
+            default => 18,
+        };
+        $columnNumber = $index + 1;
+        $columnDefinitions .= '<col min="' . $columnNumber . '" max="' . $columnNumber . '" width="' . $width . '" customWidth="1"/>';
+        if (in_array($label, ['student name', 'reason / comment'], true)) $wrappedColumns[$columnNumber] = true;
+    }
     $xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         . '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-        . '<cols><col min="1" max="' . max(1, count($headers)) . '" width="18" customWidth="1"/></cols><sheetData>';
+        . '<cols>' . $columnDefinitions . '</cols><sheetData>';
 
     if ($hasBanner) {
         $xml .= '<row r="1" ht="24" customHeight="1">' . xlsxInlineCell('A1', $title, 1) . '</row>';
@@ -135,7 +154,8 @@ function xlsxWorksheetXml(array $sheet): string
         $rowNumber = $firstDataRow + $rowIndex;
         $xml .= '<row r="' . $rowNumber . '">';
         foreach (array_values($row) as $cellIndex => $value) {
-            $xml .= xlsxInlineCell(xlsxColumn($cellIndex + 1) . $rowNumber, (string) $value);
+            $style = isset($wrappedColumns[$cellIndex + 1]) ? 4 : null;
+            $xml .= xlsxInlineCell(xlsxColumn($cellIndex + 1) . $rowNumber, (string) $value, $style);
         }
         $xml .= '</row>';
     }
@@ -168,7 +188,7 @@ function xlsxWorkbook(array $sheets): string
         '_rels/.rels' => '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
         'xl/workbook.xml' => '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>' . $workbookSheets . '</sheets></workbook>',
         'xl/_rels/workbook.xml.rels' => '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' . $relationships . '</Relationships>',
-        'xl/styles.xml' => '<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1D4ED8"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="center"/></xf><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>',
+        'xl/styles.xml' => '<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1D4ED8"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="5"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="center"/></xf><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>',
     ] + $entries;
     return xlsxZip($entries);
 }

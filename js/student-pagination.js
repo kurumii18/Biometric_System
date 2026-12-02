@@ -9,6 +9,7 @@
   const status = document.getElementById('status-filter');
   const strand = document.getElementById('strand-filter');
   const catalog = JSON.parse(rowsContainer.dataset.sectionCatalog || 'null');
+  const archivedView = rowsContainer.dataset.archivedView === 'true';
   const honorSections = JSON.parse(rowsContainer.dataset.honorSections || '{}');
   const sectionChoices = new Map();
   // Capsule pills mirror their active value into the hidden selects so the
@@ -31,10 +32,10 @@
   const perPage = Number(rowsContainer.dataset.pageSize) || 15;
   const sqlTotal = Number(rowsContainer.dataset.total) || 0;
   let currentPage = 1;
-  // The admin roster table is wrapped by an overflow-x-auto container. The
-  // former overflow-hidden selector no longer exists there, which meant the
-  // pager was created but never inserted into the page.
-  const tableCard = rowsContainer.closest('.overflow-x-auto');
+  // Admin active rosters scroll when needed, while archived rosters use a
+  // fixed, non-scrolling layout. Both wrappers must initialize filters and
+  // pagination identically.
+  const tableCard = rowsContainer.closest('.overflow-x-auto, .overflow-hidden');
   if (!tableCard) return;
   const bottomPager = document.createElement('nav');
   bottomPager.setAttribute('aria-label', 'Student list pagination');
@@ -67,7 +68,31 @@
     const selectedGrade = grade?.value || '';
     const previousSection = section.value;
     sectionChoices.clear();
-    // Rebuild from the complete catalog, never from student rows or the
+    // Archived records can refer to a historical/deactivated section that is
+    // no longer in the active catalog. Their section filter must therefore be
+    // built from the retained rows themselves.
+    if (archivedView) {
+      section.disabled = !selectedGrade;
+      const archivedChoices = new Map();
+      rows.forEach(row => {
+        if (!selectedGrade || row.dataset.grade !== selectedGrade || !row.dataset.section) return;
+        const strandName = row.dataset.strand || '';
+        const value = JSON.stringify([selectedGrade, strandName, row.dataset.section]);
+        if (!archivedChoices.has(value)) archivedChoices.set(value, {
+          grade: selectedGrade, strand: strandName, name: row.dataset.section,
+        });
+      });
+      [...archivedChoices.entries()]
+        .sort((left, right) => left[1].name.localeCompare(right[1].name) || left[1].strand.localeCompare(right[1].strand))
+        .forEach(([value, choice]) => {
+          const strandLabel = choice.strand ? ` â€” ${choice.strand}` : '';
+          section.add(new Option(`${choice.name}${strandLabel}`, value));
+          sectionChoices.set(value, choice);
+        });
+      section.value = sectionChoices.has(previousSection) ? previousSection : '';
+      return;
+    }
+    // Rebuild active rosters from the complete catalog, never from student rows or the
     // currently filtered options: empty and overflow sections must survive.
     section.replaceChildren(new Option('All Sections', ''));
     if (catalog) {

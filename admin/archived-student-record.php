@@ -48,6 +48,7 @@ adminSidebar(
     class="inline-flex items-center gap-1.5 text-sm font-bold text-slate-600 hover:text-blue-700 mb-6 transition-colors">
     <?= icon('arrow-left', 'h-4 w-4') ?> Back to Archived Students
 </a>
+<a href="edit-student.php?id=<?= (int)$student['ID'] ?>&tab=academic" class="mb-6 ml-4 inline-flex items-center gap-1.5 text-sm font-bold text-blue-700 transition hover:text-blue-900">View academic history</a>
 
 <div class="grid grid-cols-1 xl:grid-cols-3 gap-6 w-full items-start">
     <?php // Profile leads on mobile; on xl it moves to the right-hand column. ?>
